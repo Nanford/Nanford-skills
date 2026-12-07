@@ -5,11 +5,15 @@
 | 文件 | 内容 | 使用者 |
 |---|---|---|
 | `visual-assets.json` | 图文清单骨架：schema_version 1、required_jobs 配图作业和 assets 成果，具体字段见 image-generation.md | `scripts/visual_assets.py`、`build_response_docx.py`；相对路径以清单目录为准 |
+| `chapter-table-sample.md` | 章、节、小节和两列质量控制点表的可编辑样例。示例同时包含可在 Word 中分段编辑的单元格 | 用 `build_response_docx.py` 生成 Word。表文语法见 `references/visual-layout.md` |
+| `schedule-plan.json` | 虚构进度示例：日历工期、双代号工作及虚工作、里程碑、停工区间、不利天气与环境因素测算（按季节和法定节日逐条登记）| 用经确认的资料编制项目的进度计划；字段与出图方法见 `references/schedule-charts.md` |
+| `deprecated-standards.json` | 常见已废止或替代施工规范对照清单（56 条，覆盖临电/噪声/防火消防/主体结构/地基基坑/防水装饰/脚手架盘扣/钢筋连接/机电设备管道/测量监测/绿色施工/清单计价及市政道桥给排水等高频专业） | `scripts/text_gates.py` 读取核查门禁 W11 |
+| `system-terms.json` | 门禁 W15 用的专业、系统名称和正则（56 项：无障碍、防排烟、空调室外机、热水、厨房排油烟等，2026-12-07 用户定 A） | 图纸和招标资料、施组用同一个式子计数；新增专业接在末尾 |
 | `format-presets.json` | F1～F6 格式预设（字段值与出处）；F6 为新项目默认，支持框线、标题条底纹和页码样式；可选字体及各维度的常用值 | `scripts/docx_font_profiles.py` |
 | `rule-card.json` | 规则卡骨架（schema `qingtian-rule-card/3`）：27 个字段。其中 9 个（`qualification`、`checkboxes`、`key_dates`、`off_table`、`award`、`price_limit`、`bid_forms`、`bid_forms_diff`、`profile`）只含 `value`、`basis`、`checked`，出处逐行写 `ref`；其余每个含 `value`、`basis`、`source`、`checked`，轨道另有 `signals`、`handoff`，篇幅另有 `kind`，青天启用情况 `qingtian` 另有 `rule_scope`、`signals`、`user_decision`；工程类别 `project_category` 的 `value` 是 `{main, modules, scenarios}`，决定阶段 4、5 用哪几张类别知识卡 | `scripts/scaffold_rule_card.py` 复制为项目的 `analysis/rule-card.json`；`scripts/project_cards.py` 用它补齐渲染 |
 | `fact-card.json` | 事实卡骨架（schema `qingtian-fact-card/2`，第 2L 步加 `cites`）：空的 `facts` 列表，每条事实的键见 `references/stage-3-facts-resources.md` 第三节 | `scripts/scaffold_facts.py` 复制为项目的 `analysis/fact-card.json` |
 | `resource-card.json` | 资源卡骨架（schema `qingtian-resource-card/2`，第 2L 步加 `cites`）：`managers`、`machinery`、`labor`、`materials` 四节和 `gaps` 缺口，都是空列表 | `scripts/index_materials.py` 在项目里还没有资源卡时复制，并按缺类别预填缺口 |
-| `identity-terms.json` | 身份词清单骨架（schema `qingtian-identity-terms/1`）：空的 `terms` 列表，每条 `{term, kind}`，kind 只能是公司全称、简称、商标、网址，至少一条公司全称；不写人名、证书编号、电话（门禁按格式另查） | 用户复制为项目的 `analysis/identity-terms.json` 后填写；`scripts/text_gates.py` 读它查 B5（决策 4a-3A） |
+| `identity-terms.json` | 身份词清单骨架（schema `qingtian-identity-terms/1`）：空的 `terms` 列表，每条 `{term, kind}`，kind 只能是公司全称、简称、商标、网址，至少一条公司全称；不写人名、证书编号、电话（门禁按格式另查） | 暗标轨道必填、非暗标轨道可选（提供则扫）：用户复制为项目的 `analysis/identity-terms.json` 后填写；`scripts/text_gates.py` 读它查 B5（决策 4a-3A） |
 | `response-matrix.json` | 响应矩阵骨架（schema `qingtian-response-matrix/2`，第 2L 步加 `cites`）：封面目录页数 `front_pages`（默认 2）、余量 `reserve_pages`（默认 3）、空的 `items`、实施进度组织三方面的 `coverage`；每项的键见 `references/stage-4-matrix.md` 第三节 | `scripts/scaffold_matrix.py` 复制后逐项填入；评审内容未规定（T-合格）时手工复制，见该细则第五节 |
 | `公司资料/` | 项目公司资料目录的模板：`DIRECTORY.md` 总说明（放什么、怎么放、取什么不取什么、放完以后、注意），`项目管理人员/`、`机械设备/`、`劳动力/`、`物资/` 各一份 `说明.md`。子目录名就是编目分类的关键词，改名要同步 `scripts/index_materials.py` 的 `CATEGORY_RULES` 和 `scripts/prepare_project.py` 的 `COMPANY_DIR`；说明文件不进编目 | `scripts/prepare_project.py` 建项目时复制成项目的 `公司资料/`（已有的文件不覆盖），并自动登记为公司资源 |
 | `submission-checklist.json` | 提交前清单模板（schema `qingtian-submission-checklist/1`）：七个组和 S、E、I、P、C 五组固定条目，每条 `id`、`group`、`skippable`（可记不适用）、`tracks`（空即所有轨道）、`locks_docx`（勾选时锁成品）、`text`、`source`、`label`；`text` 里的 `{schedule}`、`{quality_standard}`、`{shortlist_rule}` 取规则卡原文；R 组、M 组不在模板里，由规则卡现算 | `scripts/submission_checklist.py` 每次按轨道筛选、并上规则卡的条目后出清单（决策 4c-1A），不复制进项目 |

@@ -236,12 +236,32 @@ def copy_source(project_dir: Path, path: Path, kind: str) -> Path:
     return target
 
 
+SAMPLE_DIR_EXTENSIONS = {".pdf", ".docx", ".doc", ".md", ".txt"}
+
+
 def add_source(project_dir: Path, source: Path, kind: str, copy: bool = True) -> dict:
-    """登记开工后才到的补遗、图纸或样本。图纸类别只在用户声明后使用（决策 2A）。"""
+    """登记开工后才到的补遗、图纸或样本（样本支持直接传包含多份历史标书的文件夹）。图纸类别只在用户声明后使用（决策 2A）。"""
     project_dir, state = load_project(project_dir)
     if kind not in SOURCE_KINDS:
         raise ValueError(f"来源类别只能是 {'/'.join(SOURCE_KINDS)}")
     path = source.expanduser().resolve()
+    if kind == "sample" and path.is_dir():
+        files = [
+            child.resolve()
+            for child in sorted(path.rglob("*"))
+            if child.is_file() and not child.name.startswith("~$") and child.suffix.lower() in SAMPLE_DIR_EXTENSIONS
+        ]
+        if not files:
+            raise ValueError(f"样本目录里没有可识别的样本文件: {path}")
+        entries = []
+        reopened_set: set[int] = set()
+        all_already = True
+        for fpath in files:
+            sub = add_source(project_dir, fpath, kind, copy=copy)
+            entries.append(sub["registered"])
+            all_already = all_already and sub["already_registered"]
+            reopened_set.update(sub["reopened"])
+        return {"registered": entries, "already_registered": all_already, "reopened": sorted(reopened_set)}
     if not path.is_file():
         raise ValueError(f"来源文件不存在: {path}")
     registered = copy_source(project_dir, path, kind) if copy else path

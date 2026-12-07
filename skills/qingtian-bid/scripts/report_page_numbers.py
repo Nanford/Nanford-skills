@@ -16,9 +16,11 @@ INPUT: the finished DOCX (output/施工组织设计.docx) and its project (proje
 OUTPUT: page_gate() → {record, hits, notes}; review/page-count.json; load_page_count() and record_gate() for the
         stage-7 run (check_qingtian_final reuses the stored count of the same DOCX, so a manual or PDF count is
         never overwritten by another failing automatic one); a CLI that prints the result (exit 1 while B2 blocks).
-POS: gate B2 (渲染页数不超篇幅上限, R23、Q8) and W5 (各项页数偏离预算超过 30%, Q5) of qingtian-bid stage 7.
-     The count includes the cover and TOC (redlines.md 第五节：目录按计入估算【推断】); "建议"的上限也照做
-     (D7)。Item lengths come from where each 一级标题 starts and where the previous item's text ends 【推断】:
+POS: gate B2 (渲染页数不超篇幅上限, R23、Q8) and W5 (各项页数偏离预算超过 30% 及前页跨页溢出, Q5) of
+     qingtian-bid stage 7. Page counting follows rule-card page_limit.scope: when the tender explicitly says
+     "不含封面和目录" and the first item heading is located, B2 checks body pages (typically 1 cover + 1 TOC +
+     body ≤ limit + 2 total); otherwise the count conservatively includes cover and TOC. "建议"的上限也照做 (D7).
+     Item lengths come from where each 一级标题 starts and where the previous item's text ends 【推断】:
      to the line when Word/WPS reports vertical positions, to whole pages otherwise (W5 then ignores gaps
      within 1 page).
 """
@@ -43,6 +45,7 @@ from text_gates import hit
 PAGE_COUNT_FILE = "review/page-count.json"
 PAGE_COUNT_SCHEMA = "qingtian-page-count/1"
 W5_RATIO = 0.30
+STANDARD_FRONT_PAGES = 2  # 常规 1 页封面 + 1 页目录
 # 目录条目：标题后面紧跟引导符和页码，不算标题所在页。没有引导符的目录认不出，本项起始页会算在目录页上【推断】
 TOC_TAIL = re.compile(r"[.．…·_\-]{2,}\d+")
 MANUAL_HINT = ("在 WPS 或 Word 里打开成品，更新目录后导出 PDF，再运行 --pdf <PDF>；"
@@ -55,12 +58,15 @@ def normalize(text: str) -> str:
 
 
 def page_limit(rule_card: dict) -> dict | None:
-    """规则卡的篇幅上限；招标文件未规定时为 None。"""
+    """规则卡的篇幅上限；招标文件未规定时为 None。保留计页口径 scope（含封面和目录 / 不含封面和目录 / 未写明）。"""
     entry = rule_card.get("page_limit") or {}
     value = entry.get("value")
     if entry.get("basis") == UNSPECIFIED or not isinstance(value, int) or isinstance(value, bool):
         return None
-    return {"value": value, "kind": entry.get("kind")}
+    result = {"value": value, "kind": entry.get("kind")}
+    if entry.get("scope"):
+        result["scope"] = entry.get("scope")
+    return result
 
 
 def project_items(project_dir: Path) -> dict[int, dict]:
@@ -185,14 +191,89 @@ def w5_hits(lengths: dict[int, dict], items: dict[int, dict], precision: str) ->
 
 # ---------- B2 与结果记录 ----------
 
-def b2_hits(record: dict) -> list[dict]:
-    total, limit = record.get("total_pages"), record.get("page_limit")
+def front_and_body_pages(record: dict) -> tuple[int | None, int | None]:
+    """根据整份页数和首项一级标题起页计算前页（封面+目录）与正文页数。"""
+    total = record.get("total_pages")
     if total is None:
+        return None, None
+    starts = [entry["start_page"] for entry in record.get("items") or [] if isinstance(entry.get("start_page"), int)]
+    if not starts:
+        return None, None
+    first_page = min(starts)
+    return max(first_page - 1, 0), max(total - first_page + 1, 1)
+
+
+def effective_pages(record: dict) -> tuple[int | None, str]:
+    """按规则卡计页口径返回用于判 B2 的页数和口径说明。
+
+    招标文件明确“不含封面和目录”且已识别出正文首章起始页时，按正文页数（total - 首章起始页 + 1）判 B2；
+    其余情况保守按整份总页数判 B2。
+    """
+    total = record.get("total_pages")
+    if total is None:
+        return None, ""
+    limit = record.get("page_limit") or {}
+    scope = limit.get("scope")
+    if scope == "不含封面和目录":
+        front, body_pages = front_and_body_pages(record)
+        if body_pages is not None and front is not None:
+            overall = (f"，常规总体不超过 {limit['value'] + STANDARD_FRONT_PAGES} 页"
+                       if isinstance(limit.get("value"), int) else "")
+            return body_pages, (f"正文 {body_pages} 页（封面与目录 {front} 页，整份 {total} 页；"
+                                f"按招标“不含封面和目录”口径扣减前页{overall}）")
+    return total, f"整份 {total} 页"
+
+
+UNDER_BUDGET_MIN_LIMIT = 20
+UNDER_BUDGET_LOWER = 0.65
+UNDER_BUDGET_UPPER = 0.85
+
+
+def front_page_hits(record: dict) -> list[dict]:
+    """不含封面和目录口径下，若封面与目录超过 2 页并致整份超出常规总体上限（上限 + 2 页），发出 W5 提示。"""
+    total = record.get("total_pages")
+    limit = record.get("page_limit") or {}
+    if total is None or limit.get("scope") != "不含封面和目录" or not isinstance(limit.get("value"), int):
+        return []
+    front, _ = front_and_body_pages(record)
+    overall_ceiling = limit["value"] + STANDARD_FRONT_PAGES
+    if front is not None and front > STANDARD_FRONT_PAGES and total > overall_ceiling:
+        return [{**hit("W5", f"front-over|{front}|{total}",
+                       f"封面与目录占 {front} 页，整份共 {total} 页，超过常规总体 {overall_ceiling} 页"
+                       f"（1 页封面 + 1 页目录 + 正文上限 {limit['value']} 页）：请检查封面或目录是否跨页溢出"),
+                 "item": 0}]
+    return []
+
+
+def under_budget_hits(record: dict) -> list[dict]:
+    """限页多章全本施组若整体落在上限的 65%～85%（每章可能未触 30% 单项偏差，但整体留白较多），发 W5 提示【推断】。"""
+    limit = record.get("page_limit") or {}
+    ceiling = limit.get("value")
+    if not isinstance(ceiling, int) or ceiling < UNDER_BUDGET_MIN_LIMIT:
+        return []
+    if record.get("method") == "manual" or len(record.get("items") or []) < 5:
+        return []
+    counted, label = effective_pages(record)
+    if counted is None:
+        return []
+    if ceiling * UNDER_BUDGET_LOWER <= counted < ceiling * UNDER_BUDGET_UPPER:
+        spare = ceiling - counted
+        return [{**hit("W5", f"under-budget|{counted}|{ceiling}",
+                       f"成品{label}，仅占篇幅上限 {ceiling} 页的 {counted / ceiling:.0%}（尚余 {spare} 页）："
+                       "在守住限页前提下，建议补充重难点细部量化参数、验收判据与关键技术图，提升证据密度（Q5【推断】）"),
+                 "item": 0}]
+    return []
+
+
+def b2_hits(record: dict) -> list[dict]:
+    counted, label = effective_pages(record)
+    limit = record.get("page_limit")
+    if counted is None:
         return [{**hit("B2", "uncounted", f"没能计页（{record.get('failure') or '原因不明'}）：{MANUAL_HINT}", fixed=True),
                  "item": 0}]
-    if limit and total > limit["value"]:
-        return [{**hit("B2", f"over|{total}|{limit['value']}",
-                       f"成品 {total} 页，超过篇幅上限 {limit['value']} 页（招标文件写的是“{limit['kind']}”，"
+    if limit and counted > limit["value"]:
+        return [{**hit("B2", f"over|{counted}|{limit['value']}",
+                       f"成品{label}，超过篇幅上限 {limit['value']} 页（招标文件写的是“{limit['kind']}”，"
                        "建议也照做，D7）：压缩各项；压缩会删掉评审内容要求的要点时停下来请用户取舍", fixed=True),
                  "item": 0}]
     return []
@@ -214,6 +295,16 @@ def count_notes(record: dict) -> list[str]:
         notes.append("按 PDF 计页，各项页数只精确到整页")
     if record["method"] == "manual":
         notes.append(f"用户给出的页数：{record['manual']['reason']}；各项页数（W5）没法算，请人工核对")
+    counted, scope_label = effective_pages(record)
+    limit = record.get("page_limit") or {}
+    ceiling = limit.get("value")
+    if counted is not None and limit.get("scope") == "不含封面和目录":
+        notes.append(f"按招标计页口径核算：{scope_label}")
+    if counted is not None and isinstance(ceiling, int) and ceiling >= UNDER_BUDGET_MIN_LIMIT and counted < ceiling * UNDER_BUDGET_UPPER:
+        notes.append(
+            f"篇幅利用率提示：当前{scope_label}，占篇幅上限 {ceiling} 页的 {counted / ceiling:.0%}（尚余 {ceiling - counted} 页），"
+            "可按需补充细部量化参数、验收判据与关键技术图（Q5）"
+        )
     return notes
 
 
@@ -305,7 +396,9 @@ def record_gate(record: dict, items: dict[int, dict]) -> dict:
     """按一份计页记录判 B2、W5（刚计的，或存下的同一份成品的计页）。"""
     lengths = {entry["no"]: entry for entry in record["items"]}
     precision = record["precision"] or "page"
-    return {"record": record, "hits": b2_hits(record) + w5_hits(lengths, items, precision), "notes": count_notes(record)}
+    return {"record": record,
+            "hits": b2_hits(record) + front_page_hits(record) + under_budget_hits(record) + w5_hits(lengths, items, precision),
+            "notes": count_notes(record)}
 
 
 # ---------- 命令行 ----------
@@ -313,9 +406,24 @@ def record_gate(record: dict, items: dict[int, dict]) -> dict:
 def result_text(result: dict) -> str:
     record = result["record"]
     limit = record["page_limit"]
-    ceiling = f"上限 {limit['value']} 页（{limit['kind']}）" if limit else "招标文件未规定篇幅上限"
+    scope = (limit or {}).get("scope")
+    if limit and scope == "不含封面和目录":
+        ceiling = (f"上限 {limit['value']} 页（{limit['kind']}，不含封面和目录；"
+                   f"常规总体不超过 {limit['value'] + STANDARD_FRONT_PAGES} 页）")
+    elif limit:
+        scope_note = f"，{scope}" if scope == "含封面和目录" else ""
+        ceiling = f"上限 {limit['value']} 页（{limit['kind']}{scope_note}）"
+    else:
+        ceiling = "招标文件未规定篇幅上限"
     total = record["total_pages"]
-    lines = [f"计页：{'失败' if total is None else f'{total} 页'}（{record['method']}），{ceiling}"]
+    front, body = front_and_body_pages(record)
+    if total is None:
+        page_summary = "失败"
+    elif scope == "不含封面和目录" and body is not None and front is not None:
+        page_summary = f"正文 {body} 页 / 整份 {total} 页（封面与目录 {front} 页）"
+    else:
+        page_summary = f"{total} 页"
+    lines = [f"计页：{page_summary}（{record['method']}），{ceiling}"]
     lines += [f"- {row['label']}：{row['total_pages']} 页" if row["ok"] else f"- {row['label']}：失败（{row['error']}）"
               for row in record["engines"]]
     lines += [f"说明：{note}" for note in result["notes"]]

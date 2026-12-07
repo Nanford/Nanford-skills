@@ -1,8 +1,10 @@
 """Draft a rule card from the extracted tender texts: candidates with sources, never conclusions.
 
 INPUT: <project>/analysis/extraction-report.json and the extracted texts of tender files (图纸和
-       响应样本不参与; .xlsx/.xls 工程量清单 included); templates/rule-card.json as the card skeleton;
-       project-state.json; the delivered category knowledge cards (category_cards) for 工程类别 clues.
+       响应样本不参与; .xlsx/.xls/.18zhzb 工程量清单 included); optional analysis/material-dossier.json
+       (desensitized unit-project cost shares % from stage-0A triage); templates/rule-card.json as the
+       card skeleton; project-state.json; the delivered category knowledge cards (category_cards) for
+       工程类别 clues.
 OUTPUT: analysis/rule-card.json with suggested values and candidates (each with 文件、页码、提取
         文本行号), every field checked=false — the project name comes from "项目名称：" labels (招标文件
         first, every other spelling listed as a candidate, the cover title only when no label exists);
@@ -69,8 +71,9 @@ PLACE_PATTERN = rf"(?:建设地点|工程地点|工程地址|项目地点)[：:]
 # 临时措辞（v2.0-dev）：第 3～5 步接入商务文件和定标部分后改写，改动范围全文搜“本版本暂不生成”。
 HANDOFF_TEXT = "定标部分（定标文件与答辩预案）由用户另行编制，本版本暂不生成（R24）"
 # 招标文件点名要施组阐述的内容（类型"招标指定"）：前附表 3.7.1"施工组织设计编制的特殊要求"列本项目重点难点和
-# 危大工程清单，第七章另有"重点难点及危险性较大的分部分项工程"一节（2026-10-30 两个真实合肥招标文件都这样写）
-TENDER_SPECIFIED_PATTERN = r"施工组织设计编制的特殊要求|重点难点及危险性较大的分部分项工程|危险性较大的分部分项工程清单"
+# 危大工程清单，第七章另有"重点难点及危险性较大的分部分项工程"、参考品牌与危大工程勾选表
+TENDER_SPECIFIED_PATTERN = (r"施工组织设计编制的特殊要求|重点难点及危险性较大的分部分项工程|"
+                            r"危险性较大的分部分项工程清单|危大工程的保障体系与措施|参考品牌")
 SECTION_CHARS = 900  # 真实招标文件的 3.7.1 列了 4 条重点难点，约 520 字
 NEXT_SUBCLAUSE = re.compile(r"\d{1,2}\.\d{1,2}\.\d{1,2}")
 SECTION_NUMBER = re.compile(r"(?<![\d\.．])(\d{1,2})[\.．、]$")
@@ -86,8 +89,8 @@ MAX_ADDENDA = 60  # 提示词命中数（一处更正常命中两三个），不
 QUALIFICATION_PATTERN = r"施工总承包|专业承包"
 SCOPE_PATTERN = r"招标范围[：:]"
 MAX_CATEGORY_HITS = 3
-# 工程量清单：.xls 在阶段 1 已另存为 .xlsx 再提取，提取文本格式相同；每张工作表前有一行工作表名
-BILL_SUFFIXES = (".xlsx", ".xls")
+# 工程量清单：.xls 在阶段 1 已直读或另存为 .xlsx 再提取，.18zhzb 直接解析 XML，提取文本格式统一；每张工作表前有一行工作表名
+BILL_SUFFIXES = (".xlsx", ".xls", ".18zhzb")
 SHEET_MARK = re.compile(r"^---\s*工作表：(.*)\s*---$")
 # 项目名称按"1.1 项目名称：""2.1 招标项目名称："这类标签取，取到下一条条款编号、冒号、"项目编号""标段"或"一、"
 # 为止（NAME_CHARS 个字内没碰到就不算），取值须以项目、工程、施工结尾（可带括注）。格式页里的"工程名称：____""立项批复名称+施工"、合同空白处（U+FFFF）
@@ -240,19 +243,34 @@ def find_method(indexes: list[TextIndex]) -> tuple[str | None, list[dict]]:
 
 
 def split_review_items(block: str) -> list[dict]:
-    parts = re.split(r"(\d{1,2})[）)]", block)
-    items = []
-    for number, title in zip(parts[1::2], parts[2::2]):
-        title = title.strip("；;。，,、 ")
-        if int(number) != len(items) + 1 or not title:
-            break  # 编号不连续就停，宁可少列也不乱列
-        items.append({"no": int(number), "title": title})
-    return items
+    """按连续序号切分评审内容：兼容 1） / 1) / 1. / 1． / 1、，跳过正文里的小数和参数（如 3.5m、10kN/m2）。"""
+    # 先尝试最明确的括号序号（1） / 1)）；切不到 3 项再退回点号/顿号序号（1. / 1． / 1、）
+    for sep_pattern in (r"(?<!\d)(\d{1,2})[）)]", r"(?<!\d)(\d{1,2})[\.．、](?!\d)"):
+        matches = list(re.finditer(sep_pattern, block))
+        ordered: list[tuple[int, int, int]] = []
+        expected = 1
+        for m in matches:
+            num = int(m.group(1))
+            if num == expected:
+                ordered.append((num, m.start(), m.end()))
+                expected += 1
+        if len(ordered) >= 3:
+            items = []
+            for idx, (num, _, content_start) in enumerate(ordered):
+                content_end = ordered[idx + 1][1] if idx + 1 < len(ordered) else len(block)
+                title = block[content_start:content_end].strip("；;。，,、 ")
+                if not title:
+                    break
+                items.append({"no": num, "title": title})
+            if len(items) >= 3:
+                return items
+    return []
 
 
 def find_review_items(indexes: list[TextIndex]) -> tuple[list[dict], str, list[dict]]:
     for index, match in find_all(indexes, r"包括但不限于以下内容[：:]"):
-        rest = index.flat[match.end():match.end() + 600]
+        # 第 10 项如附危大工程长括号说明，需更长窗口才能覆盖完整评审项列表
+        rest = index.flat[match.end():match.end() + 1000]
         stop = re.search(r"一般得?|未提供的|注[：:]|评审标准|优秀", rest)
         items = split_review_items(rest[:stop.start()] if stop else rest)
         if len(items) >= 3:
@@ -261,7 +279,7 @@ def find_review_items(indexes: list[TextIndex]) -> tuple[list[dict], str, list[d
 
 
 def find_grading(indexes: list[TextIndex]) -> tuple[str | None, str, list[dict]]:
-    hits = find_all(indexes, r"一般得?[^。]{0,80}?优秀得?[^。]{0,60}。(未提供的，?不得分。)?")
+    hits = find_all(indexes, r"一般得?[^。]{0,80}?优秀得?[^。]{0,60}。((?:内容)?未提供的，?(?:本项)?不得分。)?")
     if not hits:
         return None, "", candidates(indexes, r"优秀")[:3]
     index, match = hits[0]
@@ -269,17 +287,22 @@ def find_grading(indexes: list[TextIndex]) -> tuple[str | None, str, list[dict]]
 
 
 def find_notes(indexes: list[TextIndex]) -> tuple[str | None, str | None, str, list[dict]]:
-    """评审注释（含编制建议或编制要求）原文；kind 供篇幅上限沿用。"""
-    hits = find_all(indexes, r"施工组织设计编制(建议|要求)")
+    """评审注释（含编制建议或编制要求）原文；优先匹配技术评审表里的“施工组织设计编制建议/要求”与“建议编制要求如下”，避免误抓前章“投标文件编制要求”。"""
+    hits = find_all(indexes, r"施工组织设计编制(建议|要求)|建议编制(要求|建议)")
     if not hits:
         return None, None, "", []
     index, match = hits[0]
-    start = index.flat.rfind("注", max(match.start() - 6, 0), match.start())
+    # 若写的是“建议编制要求”，整体语义是“建议”
+    kind = "建议" if match.group(0).startswith("建议编制") else (match.group(1) or match.group(2))
+    start = index.flat.rfind("注", max(match.start() - 12, 0), match.start())
     start = start if start >= 0 else match.start()
-    tail = index.flat[match.end():match.end() + 800]
-    stop = re.search(r"\d[\.．、]对于|[一二三四五六七八九十]、|附件", tail)
+    tail = index.flat[match.end():match.end() + 900]
+    stop = re.search(
+        r"\d[\.．、]对于|[一二三四五六七八九十]、|附件|商务文件评分标准|报价文件评分标准|投标人业绩|2\.2\.2[（(]2[）)]",
+        tail,
+    )
     end = match.end() + (stop.start() if stop else len(tail))
-    return index.flat[start:end], match.group(1), index.source(index.offsets[start]), [index.hit(start, end)]
+    return index.flat[start:end], kind, index.source(index.offsets[start]), [index.hit(start, end)]
 
 
 def first_value(indexes: list[TextIndex], pattern: str, skip: str = r"^(见|符合)") -> tuple[str | None, str, list[dict]]:
@@ -299,12 +322,23 @@ def first_value(indexes: list[TextIndex], pattern: str, skip: str = r"^(见|符�
     return None, "", found
 
 
-def find_page_limit(indexes: list[TextIndex]) -> tuple[int | None, str, list[dict]]:
+def detect_page_limit_scope(excerpt: str) -> str:
+    """从篇幅上限原文识别计页口径：不含封面和目录 / 含封面和目录 / 未写明。"""
+    if re.search(r"不(?:包)?含[^。；;]{0,16}(?:封面|目录)", excerpt):
+        return "不含封面和目录"
+    if re.search(r"(?:包)?含[^。；;]{0,16}(?:封面|目录|所有内容)", excerpt):
+        return "含封面和目录"
+    return "未写明"
+
+
+def find_page_limit(indexes: list[TextIndex]) -> tuple[int | None, str | None, str, list[dict]]:
     hits = find_all(indexes, r"(?:不超过|不得超过|不超出|控制在)(\d{1,3})页")
     if not hits:
-        return None, "", []
+        return None, None, "", []
     index, match = hits[0]
-    return int(match.group(1)), index.source(index.offsets[match.start()]), [index.hit(max(match.start() - 30, 0))]
+    tail = index.flat[match.start():match.end() + 30]
+    scope = detect_page_limit_scope(tail)
+    return int(match.group(1)), scope, index.source(index.offsets[match.start()]), [index.hit(max(match.start() - 30, 0))]
 
 
 def suggest_track(method: str | None, ai_hits: list[dict], blind_hits: list[dict]) -> tuple[str | None, list[dict]]:
@@ -377,15 +411,17 @@ def fill_scoring(card: dict, indexes: list[TextIndex]) -> dict:
     items, items_source, item_hits = find_review_items(indexes)
     grading, grading_source, grading_hits = find_grading(indexes)
     notes, kind, notes_source, notes_hits = find_notes(indexes)
-    pages, pages_source, page_hits = find_page_limit(indexes)
+    pages, page_scope, pages_source, page_hits = find_page_limit(indexes)
     card["review_items"] = suggest(card["review_items"], items, items_source, item_hits)
     card["grading"] = suggest(card["grading"], grading, grading_source, grading_hits)
     card["review_notes"] = suggest(card["review_notes"], notes, notes_source, notes_hits)
     card["page_limit"] = suggest(card["page_limit"], pages, pages_source, page_hits)
     card["page_limit"]["kind"] = kind if pages else None
+    if pages and page_scope:
+        card["page_limit"]["scope"] = page_scope
     # 扣分句留在评审注释原文里；摘要单列出来，提醒阶段 2 照抄进招标文件格式规定的 penalty
     return {"评审内容": len(items), "档次": bool(grading), "评审注释": kind, "扣分原文": penalty_sentence(notes),
-            "篇幅上限": pages}
+            "篇幅上限": pages, "计页口径": page_scope}
 
 
 def fill_requirements(card: dict, indexes: list[TextIndex]) -> dict:
@@ -403,8 +439,12 @@ def fill_requirements(card: dict, indexes: list[TextIndex]) -> dict:
     card["shortlist_rule"] = suggest(card["shortlist_rule"], None, "", shortlist)
     card["preliminary_review"] = suggest(card["preliminary_review"], [], "", preliminary)
     card["mandatory"] = suggest(card["mandatory"], [], "", mandatory)
-    card["format"] = suggest(card["format"], card["format"]["value"], "",
-                             candidates(indexes, r"(?:字体|字号|行距|页边距)[：:]", before=10))
+    card["format"] = suggest(
+        card["format"],
+        card["format"]["value"],
+        "",
+        candidates(indexes, r"(?:纸张|页面排版|字体图片|字体|字号|行距|页边距|图表图片)[：:]", before=10),
+    )
     addenda = addenda_hits(indexes)
     if addenda:
         # 可选字段：没有答疑更正就不出现；有就要逐条核对、落到相应字段（project_cards.check_addenda）
@@ -468,12 +508,36 @@ def likely_categories(cards: list[dict], texts: dict[str, str], counts: Counter)
     return likely
 
 
-def fill_category(card: dict, indexes: list[TextIndex]) -> dict:
+def _dossier_ratio_clues(project_dir: Path | None) -> list[dict]:
+    """Read desensitized unit-project cost shares (%) saved during stage-0 material triage (zero amounts, B13 safe)."""
+    if project_dir is None:
+        return []
+    dossier_path = project_dir / "analysis" / "material-dossier.json"
+    if not dossier_path.is_file():
+        return []
+    try:
+        dossier = json.loads(dossier_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return []
+    ratios = dossier.get("unit_cost_ratios_pct") or []
+    if not ratios:
+        return []
+    parts = "、".join(f"{row['unit']} {float(row['share_pct']):.1f}%" for row in ratios[:12] if row.get("unit"))
+    if not parts:
+        return []
+    return [{
+        "text": f"单位工程造价占比参考（已脱敏，不含金额）：{parts}（按导则 1.3.3（1）用于辅助确认占比最大的主类别）",
+        "source": "analysis/material-dossier.json（阶段 0A 资料包分拣脱敏测算）",
+    }]
+
+
+def fill_category(card: dict, indexes: list[TextIndex], project_dir: Path | None = None) -> dict:
     """只列线索，value 保持模板的空值：占比最大的主类别由用户按清单金额和招标范围判断。"""
     delivered = [loaded for name in CATALOG if (loaded := load_card(name)) is not None]
     qualification = clue_hits(indexes, QUALIFICATION_PATTERN, before=30)
     scope = clue_hits(indexes, SCOPE_PATTERN)
     bill_hits, bill_names, counts = bill_scan(indexes, delivered)
+    ratio_clues = _dossier_ratio_clues(project_dir)
     texts = {"qualification": " ".join(hit["text"] for hit in qualification),
              "scope": " ".join(hit["text"] for hit in scope), "bill": bill_names}
     likely = likely_categories(delivered, texts, counts)
@@ -482,8 +546,8 @@ def fill_category(card: dict, indexes: list[TextIndex]) -> dict:
                     "名录里没有的工程类型照招标文件的叫法写，没有知识卡，只按招标文件和红线写",
             "source": "scaffold"}
     entry = card[CATEGORY_FIELD]
-    card[CATEGORY_FIELD] = suggest(entry, entry["value"], "", [*qualification, *scope, *bill_hits, note])
-    return {"工程类别线索": likely}
+    card[CATEGORY_FIELD] = suggest(entry, entry["value"], "", [*ratio_clues, *qualification, *scope, *bill_hits, note])
+    return {"工程类别线索": likely, "脱敏占比线索": bool(ratio_clues)}
 
 
 def tender_indexes(project_dir: Path) -> list[TextIndex]:
@@ -504,7 +568,7 @@ def scaffold_rule_card(project_dir: Path) -> dict:
     project_dir, state = load_project(project_dir)
     indexes = tender_indexes(project_dir)
     card = rule_card_template()
-    located = {**fill_identity(card, indexes), **fill_qingtian(card, indexes), **fill_category(card, indexes),
+    located = {**fill_identity(card, indexes), **fill_qingtian(card, indexes), **fill_category(card, indexes, project_dir),
                **fill_scoring(card, indexes), **fill_requirements(card, indexes), **fill_ref_fields(card, indexes),
                **fill_bid_forms(card, indexes)}
     target = project_dir / RULE_CARD_FILE

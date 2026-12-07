@@ -20,10 +20,12 @@
     （第 4b-2 步）。
 
 INPUT: ordered Markdown files under bid-projects/<project>/output, optional page-header text,
-       optional explicit document format (otherwise project-state.json or the default preset).
+       optional explicit document format (otherwise project-state.json or the default preset),
+       project rule card and reviewed visual manifest for compact scene pictures.
 OUTPUT: one formatted DOCX (document properties blank, personal-info removal on save) plus
         <output>.build-report.json (format record, source list with each file's sha256 at build time, and
-        warnings such as missing images, image hashes and optional visual-manifest hash); native framed modules.
+        warnings such as missing images, image hashes, the body text paragraph by paragraph (docx_body_text, for
+        B3) and optional visual-manifest hash); native framed modules.
 POS: Final delivery builder for the qingtian-bid skill (stage 6) and the format-sample renderer.
 
 Markdown layout markers (HTML comments, invisible in Markdown preview):
@@ -41,6 +43,7 @@ Markdown layout markers (HTML comments, invisible in Markdown preview):
   <!-- gallery-start --> / <!-- gallery-end --> two or three image lines, native cells
   <!-- table-widths: 1,2,3 --> relative widths for the immediately following table
   <!-- table-caption: 表 2-1 检验记录 --> searchable caption above the next table
+  <!-- table-style: text --> / text-color: editable two-column label and content table
 
 Page-break rules (mirrors the 湖北中烟 winning sample):
   * each new source file starts on a new page while heading_page_breaks is on
@@ -55,7 +58,8 @@ numbering is stacked on top, so the TOC field renders clean entries.
 
 Images: a standalone Markdown image line `![说明](路径)` inserts the picture
 centered and auto-scaled to fit the printable area (relative paths resolve
-against the Markdown file's directory). Missing files degrade to a visible
+against the Markdown file's directory). Registered scene pictures use a compact
+size when the project specifies a page limit. Missing files degrade to a visible
 placeholder paragraph instead of crashing, and are listed in the JSON result.
 """
 
@@ -76,14 +80,16 @@ from pathlib import Path
 from docx import Document
 from docx.enum.text import WD_ALIGN_PARAGRAPH, WD_BREAK, WD_LINE_SPACING
 from docx.enum.style import WD_STYLE_TYPE
-from docx.enum.table import WD_TABLE_ALIGNMENT
+from docx.enum.table import WD_CELL_VERTICAL_ALIGNMENT, WD_TABLE_ALIGNMENT
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 from docx.shared import Cm, Pt, RGBColor
+from docx_body_text import body_record
 from visual_assets import digest, load_visual_assets
 
 from docx_font_profiles import (
     file_sha256,
+    graphic_text_format,
     heading_font,
     heading_size,
     latin_font_for,
@@ -91,7 +97,7 @@ from docx_font_profiles import (
     preset_format,
     resolve_document_format,
 )
-from project_cards import find_project_dir, load_json
+from project_cards import RULE_CARD_FILE, UNSPECIFIED, check_page_limit, find_project_dir, load_json
 
 
 # 同一进程可能连续生成不同项目；不让一次项目格式污染下一次构建。
@@ -112,6 +118,8 @@ TOC_MARKER = re.compile(r"toc(?:-([1-5]))?")
 IMAGE_PATTERN = re.compile(r"^!\[([^\]]*)\]\((.+)\)$")
 TABLE_WIDTHS_PATTERN = re.compile(r"^<!--\s*table-widths:\s*([\d.,\s]+)\s*-->$")
 TABLE_CAPTION_PATTERN = re.compile(r"^<!--\s*table-caption:\s*(.+?)\s*-->$")
+TABLE_STYLE_PATTERN = re.compile(r"^<!--\s*table-style:\s*(text(?:-color)?)\s*-->$")
+TABLE_CELL_BREAK = re.compile(r"<br\s*/?>", re.IGNORECASE)
 # 整行加粗（**……**）：用于比五级标题更深的小节题（如 1.4.2.1.1），不进目录
 BOLD_LINE_PATTERN = re.compile(r"^\*\*(.+)\*\*$")
 # 行内加粗（段落/表格单元格中混排的 **……** 片段）：拆分为加粗 run 渲染
@@ -126,8 +134,8 @@ ANNOTATION_BRACKET_PATTERN = re.compile(r"^（此处附[:：][^）]{0,60}）$|^�
 ANNOTATION_KEYWORDS = ("此处附", "待补充", "待回填", "待核查", "待确认", "需人工", "说明")
 # 单星号斜体 `*文字*`：渲染时剥掉星号（成对才剥，避免误伤乘号等孤立星号）
 EMPHASIS_PATTERN = re.compile(r"(?<!\*)\*(?!\*)(.+?)(?<!\*)\*(?!\*)")
-# 行首「**引导词：**」+ 正文：碎片化清单文风，且离开本渲染器就会漏出星号
-LEAD_IN_BOLD_PATTERN = re.compile(r"^\s*(?:[-*+]\s+|\d+[.、]\s*)?\*\*[^*]{1,20}[:：]\*\*\s*\S")
+# 行首「**引导词：** / **引导词。**」+ 正文：碎片化清单或模板化套词文风，且离开本渲染器就会漏出星号
+LEAD_IN_BOLD_PATTERN = re.compile(r"^\s*(?:[-*+]\s+|\d+[.、]\s*)?\*\*[^*]{1,24}?(?:[:：。.]\*\*|\*\*[:：。.])\s*\S")
 # 中间稿中应避免的 Markdown 痕迹（**加粗** 为合法语法，由渲染器消化，不列入）
 # 「不成对的**」改用计数判定（见 has_unpaired_bold）：正则版会把合法整行加粗误报。
 MARKDOWN_LEAK_PATTERNS = (
@@ -189,11 +197,13 @@ LINE_RULE_TO_WORD = {
 
 
 def configure_paragraph_format(
-    paragraph_format, before_pt: float = 0, after_pt: float = 0, single: bool = False
+    paragraph_format, before_pt: float = 0, after_pt: float = 0, single: bool = False,
+    text_format: dict | None = None,
 ) -> None:
     """single=True 用于只含图片的段落：固定值行距会把嵌入图裁成一行高的窄条。"""
-    rule = "multiple" if single else format_value("line_spacing_rule")
-    value = 1.0 if single else format_value("line_spacing")
+    record = active_format() if text_format is None else text_format
+    rule = "multiple" if single else record["line_spacing_rule"]
+    value = 1.0 if single else record["line_spacing"]
     paragraph_format.line_spacing = value if rule == "multiple" else Pt(value)
     paragraph_format.line_spacing_rule = LINE_RULE_TO_WORD[rule]
     paragraph_format.space_before = Pt(before_pt)
@@ -248,10 +258,14 @@ def configure_document_styles(document: Document) -> None:
     for name in ("Header", "Footer", *(f"TOC {level}" for level in range(1, 6))):
         style = document.styles[name] if name in document.styles else document.styles.add_style(name, WD_STYLE_TYPE.PARAGRAPH)
         configure_style(style, format_value("header_footer_size_pt" if name in {"Header", "Footer"} else "body_size_pt"), False)
-    caption = document.styles.add_style("Bid Figure Caption", WD_STYLE_TYPE.PARAGRAPH)
-    caption.base_style = document.styles["Normal"]
-    configure_style(caption, record["body_size_pt"], False)
-    caption.paragraph_format.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    for role, name in (("table", "Bid Table Text"), ("caption", "Bid Figure Caption")):
+        spec = graphic_text_format(record, role)
+        style = document.styles.add_style(name, WD_STYLE_TYPE.PARAGRAPH)
+        style.base_style = document.styles["Normal"]
+        configure_style(style, spec["body_size_pt"], False, font=spec["body_font"])
+        configure_paragraph_format(style.paragraph_format, text_format=spec)
+        if role == "caption":
+            style.paragraph_format.alignment = WD_ALIGN_PARAGRAPH.CENTER
 
 
 def configure_page_layout(document: Document) -> None:
@@ -347,7 +361,7 @@ def markdown_table_rows(lines: list[str], start: int) -> tuple[list[list[str]], 
     index = start
     while index < len(lines) and lines[index].lstrip().startswith("|"):
         if index != start + 1:
-            cells = [cell.strip() for cell in lines[index].strip().strip("|").split("|")]
+            cells = [cell.strip() for cell in lines[index].strip()[1:].removesuffix("|").split("|")]
             rows.append(cells)
         index += 1
     return rows, index
@@ -371,7 +385,8 @@ def add_inline_runs(
         set_run_font(run, size_pt, bold=base_bold, font=font)
 
 
-def set_table_geometry(table, widths: list[float], *, repeat_header: bool = True) -> None:
+def set_table_geometry(table, widths: list[float], *, repeat_header: bool = True,
+                       border_color: str | None = None) -> None:
     """Fix grid and cell widths together: Word otherwise reflows long Chinese columns."""
     table.autofit = False
     table.alignment = WD_TABLE_ALIGNMENT.CENTER
@@ -388,7 +403,10 @@ def set_table_geometry(table, widths: list[float], *, repeat_header: bool = True
     if repeat_header:
         table.rows[0]._tr.get_or_add_trPr().append(OxmlElement("w:tblHeader"))
     borders = OxmlElement("w:tblBorders")
-    border_color = format_value("frame_color") or "000000" if not repeat_header else "000000"
+    if format_value("blind_mode"):
+        border_color = "000000"
+    elif border_color is None:
+        border_color = "000000" if repeat_header else format_value("frame_color") or "000000"
     for side in ("top", "left", "bottom", "right", "insideH", "insideV"):
         edge = OxmlElement(f"w:{side}")
         for key, value in (("val", "single"), ("sz", "4"), ("color", border_color)):
@@ -397,32 +415,64 @@ def set_table_geometry(table, widths: list[float], *, repeat_header: bool = True
     table._tbl.tblPr.append(borders)
 
 
-def add_table(document: Document, rows: list[list[str]], widths: list[float] | None = None) -> None:
+def add_table(document: Document, rows: list[list[str]], widths: list[float] | None = None,
+              text_style: str | None = None) -> None:
     if not rows:
         return
     column_count = max(len(row) for row in rows)
+    if text_style and any(len(row) != 2 for row in rows):
+        raise ValueError("表文样式须使用两列，分别填写条目和内容")
     if widths is not None and (len(widths) != column_count or any(x <= 0 for x in widths)):
         raise ValueError("table-widths 的列数须与表格一致，且每列权重必须大于零")
     table = document.add_table(rows=len(rows), cols=column_count)
     table.style = "Table Grid"
-    set_table_geometry(table, widths or [1.0] * column_count)
+    tinted = text_style == "text-color" and not format_value("blind_mode")
+    default_widths = [1.0, 4.0] if text_style else [1.0] * column_count
+    set_table_geometry(table, widths or default_widths, border_color="8CA6B7" if tinted else None)
+    if text_style:
+        # 用内边距与内容自动换行保持可读性，长行仍可跨页续排。
+        margins = OxmlElement("w:tblCellMar")
+        for side, size in (("top", "56"), ("bottom", "56"), ("left", "140"), ("right", "140")):
+            edge = OxmlElement(f"w:{side}")
+            edge.set(qn("w:w"), size)
+            edge.set(qn("w:type"), "dxa")
+            margins.append(edge)
+        table._tbl.tblPr.insert_element_before(margins, "w:tblLook")
+    spec = graphic_text_format(active_format(), "table")
     for row_index, row in enumerate(rows):
         for column_index in range(column_count):
             cell = table.cell(row_index, column_index)
             text = row[column_index] if column_index < len(row) else ""
-            paragraph = cell.paragraphs[0]
-            paragraph.style = document.styles["Normal"]
-            configure_paragraph_format(paragraph.paragraph_format)
-            add_inline_runs(paragraph, text, format_value("body_size_pt"), base_bold=(row_index == 0))
+            is_header = row_index == 0
+            is_label = bool(text_style) and column_index == 0
+            if tinted and (is_header or is_label):
+                shade = OxmlElement("w:shd")
+                shade.set(qn("w:val"), "clear")
+                shade.set(qn("w:fill"), "E4F4EF" if is_header else "EEF5E8")
+                cell._tc.get_or_add_tcPr().append(shade)
+            if text_style:
+                cell.vertical_alignment = WD_CELL_VERTICAL_ALIGNMENT.CENTER
+            parts = TABLE_CELL_BREAK.split(text)
+            for index, part in enumerate(parts):
+                paragraph = cell.paragraphs[0] if index == 0 else cell.add_paragraph()
+                paragraph.style = document.styles["Bid Table Text"]
+                configure_paragraph_format(paragraph.paragraph_format, after_pt=3 if index + 1 < len(parts) else 0,
+                                           text_format=spec)
+                if text_style:
+                    paragraph.alignment = WD_ALIGN_PARAGRAPH.CENTER if is_header or is_label else WD_ALIGN_PARAGRAPH.LEFT
+                    paragraph.paragraph_format.keep_with_next = is_header
+                add_inline_runs(paragraph, part.strip(), spec["body_size_pt"], base_bold=is_header or is_label,
+                                font=spec["body_font"])
 
 
 def add_caption(container, text: str, *, keep_next: bool = False):
     paragraph = container.add_paragraph(style="Bid Figure Caption")
     paragraph.alignment = WD_ALIGN_PARAGRAPH.CENTER
-    configure_paragraph_format(paragraph.paragraph_format)
+    spec = graphic_text_format(active_format(), "caption")
+    configure_paragraph_format(paragraph.paragraph_format, text_format=spec)
     paragraph.paragraph_format.keep_together = True
     paragraph.paragraph_format.keep_with_next = keep_next
-    add_inline_runs(paragraph, text, format_value("body_size_pt"))
+    add_inline_runs(paragraph, text, spec["body_size_pt"], font=spec["body_font"])
     return paragraph
 
 
@@ -435,8 +485,9 @@ def _is_panel_title(element) -> bool:
 
 def decorate_panel(elements, *, grid: bool = False) -> None:
     """Borders leave Heading paragraphs in the document body, preserving TOC/gate discovery."""
-    frame_color = format_value("frame_color") or "000000"
-    title_fill = format_value("title_bar_fill")
+    blind = bool(format_value("blind_mode"))
+    frame_color = "000000" if blind else (format_value("frame_color") or "000000")
+    title_fill = None if blind else format_value("title_bar_fill")
     for element in elements:
         if element.tag != qn("w:p"):
             continue
@@ -526,11 +577,14 @@ def add_image(
     page_break_before: bool,
     warnings: list[str],
     image_bytes: bytes | None = None,
+    *,
+    compact: bool = False,
 ) -> bool:
     """居中插入图片并按可打印区域等比缩放；文件缺失时降级为占位段落。"""
     paragraph = document.add_paragraph(style="Normal")
     paragraph.alignment = WD_ALIGN_PARAGRAPH.CENTER
-    configure_paragraph_format(paragraph.paragraph_format, before_pt=6, after_pt=6)
+    spacing = 3 if compact else 6
+    configure_paragraph_format(paragraph.paragraph_format, before_pt=spacing, after_pt=spacing)
     if page_break_before:
         set_page_break_before(paragraph)
     if not image_path.exists():
@@ -543,6 +597,8 @@ def add_image(
         width = format_value("page_width_cm") - format_value("margin_left_cm") - format_value("margin_right_cm")
         # Reserve room for the caption; keep the image and its searchable caption together.
         height = format_value("page_height_cm") - format_value("margin_top_cm") - format_value("margin_bottom_cm") - 2.5
+        if compact:
+            width, height = min(width, 9), min(height, 4)
         picture = run.add_picture(BytesIO(image_bytes) if image_bytes is not None else str(image_path), width=Cm(width))
         neutral_picture_name(picture)
         max_height = Cm(height)
@@ -550,7 +606,7 @@ def add_image(
             scale = max_height / picture.height
             picture.width = int(picture.width * scale)
             picture.height = max_height
-        configure_paragraph_format(paragraph.paragraph_format, before_pt=6, after_pt=6, single=True)
+        configure_paragraph_format(paragraph.paragraph_format, before_pt=spacing, after_pt=spacing, single=True)
         if caption:
             paragraph.paragraph_format.keep_with_next = True
             add_caption(document, caption)
@@ -688,13 +744,14 @@ def add_toc_block(document: Document, page_break_before: bool, depth: int) -> No
 class MarkdownRenderer:
     """把一组 Markdown 文件渲染进同一个 Document，维护跨文件的分页状态。"""
 
-    def __init__(self, document: Document, visual_manifest: Path | None = None):
+    def __init__(self, document: Document, visual_manifest: Path | None = None, *, limited_pages: bool = False):
         self.document = document
         self.pending_break = False
         self.last_heading_level: int | None = None  # 上一个渲染块若是标题则记录级别
         self.rendered_any_block = False
         self.warnings: list[str] = []
         self.assets = load_visual_assets(visual_manifest) if visual_manifest else None
+        self.limited_pages = limited_pages
         self.image_sources: list[dict] = []
         self.active_heading: str | None = None
 
@@ -716,7 +773,10 @@ class MarkdownRenderer:
             if required_section and any(entry["file"] == str(path) for entry in self.image_sources):
                 raise ValueError(f"同一必需配图重复插入：{path.name}")
         if data is not None:
-            self.image_sources.append({"file": str(path), "sha256": sha, "caption": caption})
+            entry = {"file": str(path), "sha256": sha, "caption": caption}
+            if self.assets is not None and path in self.assets and self.assets[path].get("kind"):
+                entry["kind"] = self.assets[path]["kind"]
+            self.image_sources.append(entry)
         return path, caption, data
 
     def _gallery(self, markdown_path: Path, lines: list[str]) -> None:
@@ -785,6 +845,7 @@ class MarkdownRenderer:
         panel_grid = False
         table_widths = None
         table_caption = None
+        table_style = None
 
         index = 0
         while index < len(lines):
@@ -793,6 +854,24 @@ class MarkdownRenderer:
             if not stripped:
                 index += 1
                 continue
+
+            width_match = TABLE_WIDTHS_PATTERN.fullmatch(stripped)
+            caption_match = TABLE_CAPTION_PATTERN.fullmatch(stripped)
+            style_match = TABLE_STYLE_PATTERN.fullmatch(stripped)
+            if width_match:
+                table_widths = [float(x.strip()) for x in width_match.group(1).split(",")]
+            if caption_match:
+                table_caption = caption_match.group(1)
+            if style_match:
+                table_style = style_match.group(1)
+            if width_match or caption_match or style_match:
+                index += 1
+                continue
+            if re.match(r"^<!--\s*table-(?:widths|caption|style)\b", stripped):
+                raise ValueError("表格版式标记格式错误")
+            table_result = markdown_table_rows(lines, index)
+            if any(value is not None for value in (table_widths, table_caption, table_style)) and not table_result:
+                raise ValueError("表格版式标记后必须紧跟表格")
 
             if stripped == "<!-- chapter-center -->":
                 center_chapter = True
@@ -823,21 +902,6 @@ class MarkdownRenderer:
                 panel_start = None
                 index += 1
                 continue
-            width_match = TABLE_WIDTHS_PATTERN.fullmatch(stripped)
-            if width_match:
-                table_widths = [float(x.strip()) for x in width_match.group(1).split(",")]
-                index += 1
-                continue
-            caption_match = TABLE_CAPTION_PATTERN.fullmatch(stripped)
-            if caption_match:
-                table_caption = caption_match.group(1)
-                index += 1
-                continue
-            if stripped.startswith(("<!-- table-widths", "<!-- table-caption")):
-                raise ValueError("表格版式标记格式错误")
-            if (table_widths is not None or table_caption is not None) and markdown_table_rows(lines, index) is None:
-                raise ValueError("表题与列宽标记后必须紧跟表格")
-
             # Markdown 水平分割线不进入成品
             if HORIZONTAL_RULE_PATTERN.match(stripped):
                 index += 1
@@ -872,7 +936,6 @@ class MarkdownRenderer:
                 index += 1
                 continue
 
-            table_result = markdown_table_rows(lines, index)
             if table_result:
                 rows, index = table_result
                 pending_break = self._consume_break()
@@ -882,8 +945,8 @@ class MarkdownRenderer:
                         set_page_break_before(paragraph)
                 elif pending_break:
                     add_page_break_paragraph(self.document)
-                add_table(self.document, rows, table_widths)
-                table_widths, table_caption = None, None
+                add_table(self.document, rows, table_widths, table_style)
+                table_widths, table_caption, table_style = None, None, None
                 self.rendered_any_block = True
                 self.last_heading_level = None
                 continue
@@ -891,6 +954,10 @@ class MarkdownRenderer:
             image_match = IMAGE_PATTERN.match(stripped)
             if image_match:
                 image_path, caption, image_bytes = self._image_input(markdown_path, stripped)
+                asset = self.assets[image_path] if self.assets is not None else {}
+                layout = asset.get("layout")
+                if layout is None and self.limited_pages and asset.get("kind") in {"ai-illustration", "source-photo"}:
+                    layout = "compact"
                 added = add_image(
                     self.document,
                     image_path,
@@ -898,6 +965,7 @@ class MarkdownRenderer:
                     page_break_before=self._consume_break(),
                     warnings=self.warnings,
                     image_bytes=image_bytes,
+                    compact=layout == "compact",
                 )
                 if self.assets is not None and not added:
                     raise ValueError(f"已登记的图片无法嵌入：{image_path.name}")
@@ -963,7 +1031,7 @@ class MarkdownRenderer:
                 self.rendered_any_block = True
                 self.last_heading_level = None
             index += 1
-        if panel_start is not None or table_widths is not None or table_caption is not None or center_chapter:
+        if any(value is not None for value in (panel_start, table_widths, table_caption, table_style)) or center_chapter:
             raise ValueError("版式标记未闭合或表格缺失")
 
 
@@ -1000,6 +1068,7 @@ def build_response_docx(
     visual_manifest: Path | None = None,
 ) -> dict:
     output_path = output_path.expanduser().resolve()
+    limited_pages = False
     if format_preview:
         # 样张在格式确认前生成，必须绕开项目格式锁；只接受显式传入的格式。
         if document_format is None:
@@ -1014,6 +1083,11 @@ def build_response_docx(
                 if visual_manifest is not None and visual_manifest.resolve() != planned:
                     raise ValueError("必需配图须采用项目的 analysis/visual-assets.json")
                 visual_manifest = planned
+            rule_card = project / RULE_CARD_FILE
+            if visual_manifest is not None and rule_card.is_file():
+                limit = load_json(rule_card, "规则卡").get("page_limit")
+                limited_pages = (isinstance(limit, dict) and limit.get("basis") != UNSPECIFIED
+                                 and not check_page_limit(limit))
     format_token = _ACTIVE_FORMAT.set(selected_format)
     try:
         document = Document()
@@ -1023,7 +1097,7 @@ def build_response_docx(
         configure_header_footer(document, header_text)
         visual_manifest = visual_manifest.resolve() if visual_manifest else None
         visual_manifest_sha = digest(visual_manifest) if visual_manifest else None
-        renderer = MarkdownRenderer(document, visual_manifest)
+        renderer = MarkdownRenderer(document, visual_manifest, limited_pages=limited_pages)
         for position, markdown_file in enumerate(markdown_files):
             resolved = markdown_file.expanduser().resolve()
             if not resolved.exists():
@@ -1055,8 +1129,10 @@ def build_response_docx(
         # 构建结果落盘：图片待补等警告供 validate_bid_package.py 汇总进"人工核查清单"
         report_path = output_path.with_suffix(".build-report.json")
         try:
+            # 逐段正文只进报告、不打印：阶段 7 的 B3 拿它比对当前成品，抓出稿后在 Word、WPS 里改过的字
             report_path.write_text(
-                json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8"
+                json.dumps({**result, "body_text": body_record(output_path)}, ensure_ascii=False, indent=2),
+                encoding="utf-8",
             )
         except OSError as exc:
             renderer.warnings.append(f"构建报告写入失败: {report_path} ({exc})")

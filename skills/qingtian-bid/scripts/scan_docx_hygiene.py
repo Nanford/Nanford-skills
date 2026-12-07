@@ -14,7 +14,8 @@ POS: finished-file layer of the stage-7 gates (design v1 §9 第 4b 步). B6 has
      instruction patterns are deliberately narrow 【推断】; 评委、评审专家 stay with B8 (text_gates).
      B5 here covers what the drafts don't carry: document properties (fixed: --clean-properties clears
      them), fields that print the author, the cover and TOC pages, text boxes, notes, image names and alt
-     text, hyperlinks, customXml and the file name. The item body was checked in its draft (第 4a 步);
+     text, hyperlinks, customXml and the file name. identity-terms.json is required only on T-暗标 / blind_mode
+     (optional on non-blind tracks, scanned if provided and validated if malformed). The item body was checked in its draft (第 4a 步);
      edit the draft and rebuild instead of editing the body in Word. In blind mode the header and footer
      belong to B3 (validate_docx_format). Hit messages quote a short snippet so the user can find the
      spot; they are printed, never written to a file (决策 4a-1A).
@@ -611,7 +612,7 @@ def font_hits(parts: dict, format_fonts: set[str]) -> list[dict]:
 # ---------- 汇总 ----------
 
 def scan_docx(docx_path: Path, *, terms: list[dict] | None, list_error: str = "", blind: bool = False,
-              format_fonts: set[str] | None = None) -> list[dict]:
+              require_terms: bool | None = None, format_fonts: set[str] | None = None) -> list[dict]:
     """成品的 B6、B5、W8 原始命中；级别、编号由 check_qingtian_gates.finalize 统一补（第 0 项＝整份）。"""
     docx_path = docx_path.expanduser().resolve()
     parts = load_parts(docx_path.read_bytes())
@@ -624,8 +625,9 @@ def scan_docx(docx_path: Path, *, terms: list[dict] | None, list_error: str = ""
         hits += instruction_hits(text, where, where)
     external, links = external_hits(parts)
     hits += markup_hits(parts) + object_hits(parts) + external
-    if list_error or terms is None:
-        hits += identity_term_hits("", terms, list_error)  # 清单缺失或有误只报一次
+    need_terms = blind if require_terms is None else require_terms
+    if list_error or (terms is None and need_terms):
+        hits += identity_term_hits("", terms, list_error, require_terms=need_terms)  # 清单缺失或有误只报一次
     hits += identity_hits(parts, docx_path.name, terms, blind, links)
     return hits + font_hits(parts, format_fonts or set())
 
@@ -644,8 +646,9 @@ def project_scan(project_dir: Path, docx_path: Path) -> dict:
         terms, list_error = None, str(exc)
     document_format = state.get("document_format") or {}
     track = str((load_json(project_dir / RULE_CARD_FILE, "规则卡").get("track") or {}).get("value") or "")
-    hits = scan_docx(docx_path, terms=terms, list_error=list_error, blind=bool(document_format.get("blind_mode")),
-                     format_fonts=format_font_names(document_format))
+    blind = bool(document_format.get("blind_mode"))
+    hits = scan_docx(docx_path, terms=terms, list_error=list_error, blind=blind,
+                     require_terms=(track == "T-暗标") or blind, format_fonts=format_font_names(document_format))
     return {"hits": hits, "track": track}
 
 

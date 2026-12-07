@@ -3,7 +3,8 @@
 INPUT: <project>/project-state.json; analysis/response-matrix.json (the confirmed outline), rule-card.json,
        fact-card.json, resource-card.json; the drafts output/实施方案/NN-<评审内容原文>.md.
 OUTPUT: per-item checks: structure (prerequisites, order, file, level-1 heading) plus the step-4 content
-        gates, with a length hint; confirmation records writing.items.<no> in project-state.json; the
+        gates and reviewed required figures with their placement, with a length hint; confirmation records
+        writing.items.<no> in project-state.json; the
         stage-5 start and completion conditions; a progress summary.
 POS: state layer of stage 5 (design v1 §9, 第 3c 步; content gates 第 4a 步). Each confirmation locks the
      draft's sha256 plus its own matrix row and the rule rows, facts and resources that row depends on (决策
@@ -22,6 +23,7 @@ import json
 import re
 from pathlib import Path
 
+from build_response_docx import HEADING_PATTERN, IMAGE_PATTERN, strip_markdown_marks
 from check_qingtian_gates import item_gate_result
 from consistency_gates import heading_issues
 from format_state import save_state
@@ -35,6 +37,7 @@ from response_matrix import (
 )
 from row_locks import MATRIX_CARD, cited_contents, row_deps
 from rule_card_rows import row_content
+from visual_assets import load_visual_assets
 
 
 def row_digest(inputs: dict, no: int) -> str:
@@ -107,6 +110,32 @@ def gate_issue(entry: dict) -> str:
     return f"{entry['gate']} [{entry['id']}] {entry['message']}"
 
 
+def item_visual_issues(project_dir: Path, no: int, draft: Path, text: str) -> list[str]:
+    manifest = project_dir / "analysis" / "visual-assets.json"
+    if not manifest.is_file():
+        return []
+    try:
+        assets = load_visual_assets(manifest, item_no=no)
+    except (OSError, ValueError, TypeError) as exc:
+        return [f"本项必需配图尚未通过核对：{exc}"]
+    if not assets:
+        return []
+    placements = {path: [] for path in assets}
+    heading = ""
+    for line in map(str.strip, text.splitlines()):
+        title = HEADING_PATTERN.fullmatch(line)
+        if title:
+            heading = strip_markdown_marks(title[2])
+        image = IMAGE_PATTERN.fullmatch(line)
+        if image:
+            path = (draft.parent / image[2].strip()).resolve()
+            if path in placements:
+                placements[path].append((heading, image[1]))
+    return [f"必需配图“{asset['caption']}”须在小节“{asset['required_section']}”以登记图题插入一次"
+            for path, asset in assets.items()
+            if placements[path] != [(asset["required_section"], asset["caption"])]]
+
+
 def check_item(project_dir: Path, no: int) -> dict:
     """逐项自查：撰写前提、顺序、文件、一级标题，再跑内容门禁（第 4a 步），附篇幅提示。不改状态。
     B 级命中未经用户说明理由放行的，并入 issues，挡住确认；W 级和人工核对项放在 gates 里另列。"""
@@ -122,6 +151,7 @@ def check_item(project_dir: Path, no: int) -> dict:
     text = path.read_text(encoding="utf-8") if path.is_file() else ""
     if text.strip():
         issues += heading_issues(text, no, str(item.get("title") or ""))
+        issues += item_visual_issues(project_dir, no, path, text)
     else:
         issues.append(f"中间稿不存在或为空：output/{path.relative_to(project_dir / 'output').as_posix()}")
     gates = item_gate_result(project_dir, inputs, no)

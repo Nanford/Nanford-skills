@@ -1,7 +1,8 @@
 """Validate reviewed visual assets without claiming to detect Agent tools locally.
 
-INPUT: optional visual-assets.json, local images and recorded visual review hashes.
-OUTPUT: validated image records, required-job coverage and build-dependency issues; CLI exits 1 on errors.
+INPUT: optional visual-assets.json, local images, review hashes and optional review-item number.
+OUTPUT: validated image records with optional standalone layout, required-job coverage, technical-diagram
+        resolution warnings and build-dependency issues; CLI exits 1 on errors.
 POS: stage-5/6 visual provenance and stage-6/7 change detection, no network calls.
 """
 
@@ -10,18 +11,25 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import re
 from pathlib import Path
 from zipfile import BadZipFile, ZipFile
 
+from PIL import Image, UnidentifiedImageError
+
 KINDS = {"ai-illustration", "source-photo", "technical-diagram"}
 CHECKS = ("content", "safety", "identity", "legibility")
+# 技术图（总平面图、进度横道图/网络图、节点详图等）清晰度建议下限（约 A4 版心 150 DPI），防模糊不可机读
+MIN_TECH_DIAGRAM_LONG = 900
+MIN_TECH_DIAGRAM_SHORT = 450
+TECH_CAPTION_RE = re.compile(r"总平面|平面布置|网络图|横道图|进度计划|进度图|节点详图|系统图|流程图")
 
 
 def digest(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def load_visual_assets(path: Path) -> dict[Path, dict]:
+def load_visual_assets(path: Path, *, item_no: int | None = None) -> dict[Path, dict]:
     """A review is valid only for the exact bytes inspected; never auto-approve it."""
     path = path.resolve()
     data = json.loads(path.read_text(encoding="utf-8"))
@@ -40,7 +48,15 @@ def load_visual_assets(path: Path) -> dict[Path, dict]:
             raise ValueError("必需配图作业须登记 id、kind、section")
         if job["id"] in planned or job["kind"] not in KINDS:
             raise ValueError(f"必需配图作业编号重复或类型无效：{job['id']}")
+        if "item" in job and (type(job["item"]) is not int or job["item"] < 1):
+            raise ValueError(f"必需配图的评审项序号须为正整数：{job['id']}")
         planned[job["id"]] = job
+    if item_no is not None:
+        # 逐项写作时只核对本项已登记的必需图，后续评审项可尚未完成。
+        planned = {key: job for key, job in planned.items() if job.get("item") == item_no}
+        if not planned:
+            return {}
+        assets = [item for item in assets if isinstance(item, dict) and item.get("id") in planned]
     result, ids, captions = {}, set(), set()
     for item in assets:
         if not isinstance(item, dict):
@@ -61,6 +77,8 @@ def load_visual_assets(path: Path) -> dict[Path, dict]:
             raise ValueError(f"图片路径重复或不存在：{label}")
         if not isinstance(item.get("kind"), str) or item["kind"] not in KINDS:
             raise ValueError(f"图片类型无效：{label}")
+        if "layout" in item and item["layout"] not in ("compact", "full-width"):
+            raise ValueError(f"单图版式须为 compact 或 full-width：{label}")
         refs = item.get("source_refs")
         if not isinstance(refs, list) or not refs or any(not isinstance(x, str) or not x.strip() for x in refs):
             raise ValueError(f"图片缺少事实/资源/图纸依据：{label}")
@@ -128,6 +146,50 @@ def visual_dependency_issues(report: dict, docx_path: Path | None = None) -> lis
     return issues
 
 
+def technical_diagram_warnings(assets_or_sources: dict[Path, dict] | list[dict]) -> list[dict]:
+    """对技术类位图（总平面图、进度图、节点详图等）检查像素分辨率，过低时输出可读性预警（不阻断）。"""
+    items: list[tuple[Path, str, str]] = []
+    if isinstance(assets_or_sources, dict):
+        for image_path, meta in assets_or_sources.items():
+            items.append((Path(image_path), str(meta.get("kind") or ""), str(meta.get("caption") or image_path.name)))
+    elif isinstance(assets_or_sources, list):
+        for meta in assets_or_sources:
+            if not isinstance(meta, dict) or not meta.get("file"):
+                continue
+            image_path = Path(str(meta["file"]))
+            items.append((image_path, str(meta.get("kind") or ""), str(meta.get("caption") or image_path.name)))
+
+    warnings: list[dict] = []
+    seen: set[str] = set()
+    for image_path, kind, caption in items:
+        is_tech = kind == "technical-diagram" or (not kind and bool(TECH_CAPTION_RE.search(caption)))
+        if not is_tech or not image_path.is_file():
+            continue
+        key = str(image_path.resolve())
+        if key in seen:
+            continue
+        seen.add(key)
+        try:
+            with Image.open(image_path) as img:
+                width, height = img.size
+        except (OSError, UnidentifiedImageError):
+            continue
+        long_side, short_side = max(width, height), min(width, height)
+        if long_side < MIN_TECH_DIAGRAM_LONG or short_side < MIN_TECH_DIAGRAM_SHORT:
+            warnings.append({
+                "file": str(image_path),
+                "caption": caption,
+                "width": width,
+                "height": height,
+                "message": (
+                    f"技术图“{caption}”分辨率偏低（{width}×{height}px，建议长边≥{MIN_TECH_DIAGRAM_LONG}px、"
+                    f"短边≥{MIN_TECH_DIAGRAM_SHORT}px），导出 PDF 后可能导致标注模糊或难以机读；"
+                    "建议改用高清重绘或同源 SVG/高清 PNG"
+                ),
+            })
+    return warnings
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="检查图文清单及图片审查记录；不探测当前 Agent 的工具。")
     parser.add_argument("manifest", type=Path)
@@ -137,7 +199,11 @@ def main() -> int:
     except (OSError, ValueError, TypeError) as exc:
         print(f"图片检查失败：{exc}")
         return 1
-    print(json.dumps({"assets": len(assets), "status": "passed"}, ensure_ascii=False))
+    warnings = technical_diagram_warnings(assets)
+    payload = {"assets": len(assets), "status": "passed"}
+    if warnings:
+        payload["warnings"] = [w["message"] for w in warnings]
+    print(json.dumps(payload, ensure_ascii=False))
     return 0
 
 

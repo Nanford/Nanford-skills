@@ -29,24 +29,25 @@ v1.0 第 6b 步真实招标文件冒烟发现、当时没修的问题（v1.0 时
 4. `--check fact-card` 不强制写结构形式；招标文件本来没写时，由 W9 提示。
 5. 资源卡不核对机械、工种和工程类别是否匹配（道路项目没有摊铺机、压路机也能通过）。
 6. 候选里有杂行：事实卡和评标办法候选夹着页脚、页码行；清单项目特征里的★没清掉；工程类别线索偏多。
-7. W7 对"工程概况"只认"概况"两个字，第一段直接写项目本身也会提示，容易逼出"本项目工程概况如下"这种套话，需要时写不改理由。
+7. ~~W7 对"工程概况"只认"概况"两个字，第一段直接写项目本身也会提示，容易逼出"本项目工程概况如下"这种套话，需要时写不改理由。~~ v2.8 已放宽：标题含“概况”且第一段含建设地点/规模/结构/工期等实体事实关键词即视为直面回答。
 8. W9 按字面比关键词：近义写法对不上（"地下、地上、墙上、空中的各类管线"对不上"地下管线"）；两张卡的同一句要点会在一条提示里重复；招标文件没定安全目标时，"安全目标与招标文件一致"照样预填。
-9. W10 和矩阵骨架的改写只认 `scripts/site_limits.py` 表里的五种设施；"临时设施"太宽没收；一句里既写不设甲、又写设乙的会漏报。
+9. ~~W10 和矩阵骨架的改写只认 `scripts/site_limits.py` 表里的五种设施；"临时设施"太宽没收；一句里既写不设甲、又写设乙的会漏报。~~ v2.8 已扩展收录“现场拌合站”“夜间高噪作业”及其化解词。
 
 ## 目录职责
 
 | 路径 | 职责 | 产出 |
 |---|---|---|
 | `SKILL.md` | 路由主文件：角色与范围、两层规则与优先级、开工四问、评审轨道、阶段流程、硬停止、门禁、参考文件索引 | AI 执行规则（细则按需加载）；头部 `metadata.version` 是唯一版本号 |
+| `LICENSE` | 版权与非商业授权声明（All Rights Reserved，禁止未经许可商用与二次打包售卖） | 随分享包分发 |
 | `CHANGELOG.md` | 版本记录：每版改动、安装位置和本地 tag `qingtian-bid-vX.Y` | 打包前先记这一版 |
 | `references/` | 按阶段读取的参考卡片，见 `references/DIRECTORY.md` | 红线表、合肥规则汇编、门禁目录、阶段 0～8 细则、类别知识卡（`references/category-cards/`） |
-| `templates/` | 模板和数据文件，见 `templates/DIRECTORY.md` | 格式预设库 `format-presets.json`、规则卡骨架 `rule-card.json`、事实卡骨架 `fact-card.json`、资源卡骨架 `resource-card.json`、响应矩阵骨架 `response-matrix.json`、身份词清单骨架 `identity-terms.json`、提交前清单模板 `submission-checklist.json`、项目公司资料目录模板 `公司资料/` |
+| `templates/` | 模板和数据文件，见 `templates/DIRECTORY.md` | 格式预设库 `format-presets.json`、规则卡骨架 `rule-card.json`、事实卡骨架 `fact-card.json`、资源卡骨架 `resource-card.json`、响应矩阵骨架 `response-matrix.json`、身份词清单骨架 `identity-terms.json`、提交前清单模板 `submission-checklist.json`、废止规范对照表 `deprecated-standards.json`、项目公司资料目录模板 `公司资料/` |
 | `scripts/` | 脚本，见 `scripts/DIRECTORY.md` | 环境自检、格式记录、项目格式状态、开工初始化、施组 DOCX、格式样张与确认卡、格式校验、文本提取、规则卡候选与校验、事实卡候选、公司资源编目、事实卡与资源卡校验、响应矩阵骨架与校验、逐项写作闸、阶段状态闸、稿件门禁、成品计页与清洁扫描、阶段 7 门禁编排与门禁报告、阶段 6/7 完成条件、提交前清单与阶段 8 完成条件、类别知识卡校验与视图 |
 | `requirements.txt` | 脚本的 Python 依赖 | — |
 
 ## 依赖
 
-- 脚本运行需要 Python 3.10 或更新版本、`python-docx>=1.1` 和 `pypdf>=4.0`（`pip install -r requirements.txt`）。Python 下限是从代码推出来的，实测只在 3.14 上跑过。
+- 脚本运行需要 Python 3.10 或更新版本、`python-docx>=1.1`、`pypdf>=4.0` 和 `Pillow>=10.0`（`pip install -r requirements.txt`）。Python 下限是从代码推出来的，实测只在 3.14 上跑过。
 - Microsoft Word 或 WPS 文字可选，但成品要靠它们更新目录和页码，否则阶段 7 的 B3 过不了；它们还用于样张导出 PDF（没有时加 `--no-pdf`）和自动计页（没有时用 `--pdf` 或 `--manual-pages`）。
 - 开工前用 `scripts/check_env.py` 查一遍，缺什么它会给出补救办法和影响。
 - 规则来源是 `references/redlines.md` 的投标基础红线，以及合公业〔2026〕30 号导则和合肥技术评分合理价格法示范文本（引用页码，原件不入库）。

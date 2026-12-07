@@ -51,6 +51,8 @@ ITEM_KEYS = {"no", "title", "source", "points", "facts", "facts_note", "resource
              "control_points", "pages", CITES_KEY}
 # R13：技术文件必含实施、进度、组织；评审内容没有单列时，写明分布在哪几项及依据（B11 按这里核对）
 COVERAGE_ASPECTS = ("实施", "进度", "组织")
+PAGE_LIMIT_EXCLUDES_FRONT = "不含封面和目录"
+STANDARD_FRONT_PAGES = 2  # 常规 1 页封面 + 1 页目录
 MIN_FACTS = 2  # 优秀档要素 1：点名本项目至少 2 条具体事实（W1）
 DIGITS = "零一二三四五六七八九"
 # Windows 文件名不许的字符换成全角，文件名照样读得出评审内容原文
@@ -181,6 +183,13 @@ def page_total(matrix: dict, items: list[dict]) -> float:
     return sum(pages) + sum(fixed)
 
 
+def body_page_total(matrix: dict, items: list[dict]) -> float:
+    """不含封面和目录时的正文预算：各项合计 + 余量。"""
+    pages = [item.get("pages") for item in items if is_half_pages(item.get("pages"), 0.5)]
+    reserve = matrix.get("reserve_pages") if is_half_pages(matrix.get("reserve_pages"), 0) else 0
+    return sum(pages) + reserve
+
+
 def page_limit_value(rule_card: dict) -> int | None:
     entry = rule_card.get("page_limit") or {}
     value = entry.get("value")
@@ -189,22 +198,38 @@ def page_limit_value(rule_card: dict) -> int | None:
     return value
 
 
+def page_limit_scope(rule_card: dict) -> str:
+    """篇幅上限计页口径：含封面和目录 / 不含封面和目录 / 未写明（空字符串表示未填）。"""
+    entry = rule_card.get("page_limit") or {}
+    if entry.get("basis") == UNSPECIFIED:
+        return ""
+    return str(entry.get("scope") or "").strip()
+
+
 def check_pages(matrix: dict, items: list[dict], rule_card: dict) -> list[str]:
-    """封面目录 + 各项 + 余量不超过篇幅上限；"建议"也照做（D7），偏离须用户同意后改规则卡。"""
+    """按计页口径核对篇幅预算；不含封面和目录时核对正文（各项 + 余量）≤ 上限，其余按整份核对。"""
     issues = [f"{key} 应为不小于 0 的页数，以 0.5 页为单位" for key in ("front_pages", "reserve_pages")
               if not is_half_pages(matrix.get(key), 0)]
     limit = rule_card.get("page_limit") or {}
     value = page_limit_value(rule_card)
+    scope = page_limit_scope(rule_card)
     for item in items:
         pages = item.get("pages")
         if pages is None and value is None:
             continue
         if not is_half_pages(pages, 0.5):
             issues.append(f"第 {item.get('no')} 项：pages 应为正数页数，以 0.5 页为单位")
-    total = page_total(matrix, items)
-    if value is not None and total > value:
-        issues.append(f"篇幅预算 {total:g} 页超过上限 {value} 页（{limit.get('kind')}）：压缩各项页数或余量；"
-                      "压缩会删掉评审内容要求的要点时硬停，请用户取舍")
+    if value is not None:
+        if scope == PAGE_LIMIT_EXCLUDES_FRONT:
+            body = body_page_total(matrix, items)
+            if body > value:
+                issues.append(f"正文篇幅预算 {body:g} 页（不含封面和目录）超过上限 {value} 页（{limit.get('kind')}）："
+                              "压缩各项页数或余量；压缩会删掉评审内容要求的要点时硬停，请用户取舍")
+        else:
+            total = page_total(matrix, items)
+            if total > value:
+                issues.append(f"篇幅预算 {total:g} 页超过上限 {value} 页（{limit.get('kind')}）：压缩各项页数或余量；"
+                              "压缩会删掉评审内容要求的要点时硬停，请用户取舍")
     return issues
 
 
@@ -308,12 +333,24 @@ def budget_lines(matrix: dict, items: list[dict], rule_card: dict, capacity: int
     estimated = [item["pages"] for item in items if is_half_pages(item.get("pages"), 0.5)]
     limit = rule_card.get("page_limit") or {}
     value = page_limit_value(rule_card)
-    ceiling = f"上限 {value} 页（{limit.get('kind')}）" if value is not None else "招标文件未规定篇幅上限"
+    scope = page_limit_scope(rule_card)
+    scope_tag = f"，{scope}" if scope in {PAGE_LIMIT_EXCLUDES_FRONT, "含封面和目录"} else ""
+    ceiling = f"上限 {value} 页（{limit.get('kind')}{scope_tag}）" if value is not None else "招标文件未规定篇幅上限"
     if not items or len(estimated) < len(items):
         return [f"- {ceiling}。已预估 {len(estimated)}/{len(items)} 项，不汇总未估项。"]
+    capacity_line = f"- 一页约 {capacity} 字（按锁定格式估算【推断】）" if capacity else "- 格式未锁定，不估字数"
+    if value is not None and scope == PAGE_LIMIT_EXCLUDES_FRONT:
+        body = body_page_total(matrix, items)
+        total = page_total(matrix, items)
+        return [
+            f"- 正文各项合计 {sum(estimated):g} 页 + 余量 {cell(matrix.get('reserve_pages'))} 页 = {body:g} 页；"
+            f"正文{ceiling}；封面与目录 {cell(matrix.get('front_pages'))} 页，整份预计 {total:g} 页"
+            f"（常规封面 1 页 + 目录 1 页，总体不超过 {value + STANDARD_FRONT_PAGES} 页）",
+            capacity_line,
+        ]
     return [f"- 封面与目录计入 {cell(matrix.get('front_pages'))} 页 + 各项合计 {sum(estimated):g} 页 + 余量 "
             f"{cell(matrix.get('reserve_pages'))} 页 = {page_total(matrix, items):g} 页；{ceiling}",
-            f"- 一页约 {capacity} 字（按锁定格式估算【推断】）" if capacity else "- 格式未锁定，不估字数"]
+            capacity_line]
 
 
 def card_section(rule_card: dict, items: list[dict]) -> list[str]:

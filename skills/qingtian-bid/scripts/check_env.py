@@ -27,10 +27,11 @@ from typing import Callable
 MIN_PYTHON = (3, 10)
 REQUIREMENTS_FILE = Path(__file__).resolve().parents[1] / "requirements.txt"
 # 包名和 import 名不同的才记在这里
-IMPORT_NAMES = {"python-docx": "docx"}
+IMPORT_NAMES = {"python-docx": "docx", "Pillow": "PIL.Image"}
 PACKAGE_IMPACTS = {
     "pypdf": "读不了 PDF 招标文件，也数不了 PDF 页数",
     "python-docx": "出不了样张和成品 DOCX，也读不了 DOCX 资料",
+    "Pillow": "出不了双代号时标网络图和进度计划横道图",
 }
 # 成品的目录只有 Word、WPS 能更新，这条影响阶段 7，所以写在最前面
 NO_WORD_IMPACTS = (

@@ -12,7 +12,8 @@
 
 INPUT: a .dwg or .dxf file; ODA File Converter for .dwg (found through the QINGTIAN_ODA_CONVERTER
        environment variable, then PATH, then its default install folders); the ezdxf package.
-OUTPUT: read_drawing_text(path) -> text, one line per text item, grouped by section; find_oda_converter();
+OUTPUT: read_drawing_text(path) -> legacy grouped text; read_drawing(path, with_layouts=True) also
+        returns text entities, title-block attributes and entity handles scoped to each layout; find_oda_converter();
         ezdxf_problem(); DrawingUnreadable with a reason the user can act on.
 POS: helper of extract_text.py (stage 1) and check_env.py. Imports ezdxf only when a drawing is read.
 """
@@ -26,6 +27,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from collections import deque
 from pathlib import Path
 
 
@@ -171,7 +173,7 @@ def drawing_sections(doc) -> list[tuple[str, list[str]]]:
     """先读模型空间和各布局，再顺着块参照读用到的块（每个块只读一次）；标注、表格生成的匿名块都读，按类合段。"""
     sections: list[tuple[str, list[str]]] = []
     grouped: dict[str, dict[str, None]] = {}
-    pending: list[str] = []
+    pending: deque[str] = deque()
     # doc.layouts 按名字排，模型空间不一定在前；按"模型空间、再按布局标签顺序"读
     layouts = sorted(doc.layouts, key=lambda item: (not item.is_modelspace, item.dxf.get("taborder", 0)))
     for layout in layouts:
@@ -182,7 +184,7 @@ def drawing_sections(doc) -> list[tuple[str, list[str]]]:
     pending.extend(block.name for block in doc.blocks if block.name.startswith("*") and not is_layout_block(block.name))
     visited: set[str] = set()
     while pending:
-        name = pending.pop(0)
+        name = pending.popleft()
         if name in visited or is_layout_block(name) or name not in doc.blocks:
             continue
         visited.add(name)
@@ -196,22 +198,84 @@ def drawing_sections(doc) -> list[tuple[str, list[str]]]:
     return [(title, lines) for title, lines in sections if lines]
 
 
-def read_dxf_text(path: Path) -> str:
+def layout_records(doc) -> list[dict]:
+    """Trace text to used blocks within each layout, with raw CAD text for TEXT and MTEXT."""
+    layouts = []
+    for layout in doc.layouts:
+        records = []
+        issues = set()
+        visited = set()
+        pending = deque([(layout, "")])
+        while pending:
+            entities, block_name = pending.popleft()
+            for entity in entities:
+                kind = entity.dxftype()
+                handle = entity.dxf.handle
+                if kind == "INSERT":
+                    for attrib in entity.attribs:
+                        records.append({"text": attrib.plain_text(), "handle": attrib.dxf.handle,
+                                        "tag": attrib.dxf.tag, "insert": handle,
+                                        "type": "ATTRIB", "block": block_name})
+                    if entity.dxf.get("row_count", 1) > 1 or entity.dxf.get("column_count", 1) > 1:
+                        issues.add("存在阵列块参照，按实图核对图框及张数")
+                else:
+                    for value in entity_texts(entity):
+                        record = {"text": value, "handle": handle, "type": kind, "block": block_name}
+                        if kind == "TEXT":
+                            record["cad_text"] = entity.dxf.text
+                        elif kind == "MTEXT":
+                            record["cad_text"] = entity.text
+                        records.append(record)
+                if kind == "VIEWPORT" and entity.dxf.get("id", 0) > 1:
+                    issues.add("布局引用模型空间视口，按视口复核可见区域和跨空间标注")
+                if kind in {"ACAD_TABLE", "TABLE"} or (kind == "DIMENSION" and not referenced_blocks(entity)):
+                    issues.add("存在未展开的表格或标注，按实图核对")
+                for name in referenced_blocks(entity):
+                    folded = name.casefold()
+                    if folded in visited or is_layout_block(name):
+                        continue
+                    visited.add(folded)
+                    block = doc.blocks.get(name)
+                    if block is None or block.block.is_xref or block.block.is_xref_overlay:
+                        issues.add(f"外部参照或块未展开：{name}")
+                        continue
+                    pending.append((block, name))
+        if records or issues:
+            name = "模型空间" if layout.is_modelspace else f"布局「{layout.name}」"
+            layouts.append({"location": name, "records": records, "issues": sorted(issues)})
+    return layouts
+
+
+def read_dxf(path: Path, *, with_layouts: bool) -> tuple[str, list[dict]]:
     recover = load_ezdxf_recover()
     try:
-        doc, _auditor = recover.readfile(str(path))
+        doc, auditor = recover.readfile(str(path))
+        text = "\n".join(f"【{title}】\n" + "\n".join(lines) for title, lines in drawing_sections(doc))
+        layouts = layout_records(doc) if with_layouts else []
+        if auditor.errors:
+            for layout in layouts:
+                layout["issues"].append("DXF 容错读取报告错误，核对原图")
+        return text, layouts
     except Exception as exc:  # ezdxf 对坏文件抛的异常类型不一，统一转成能看懂的原因
         raise DrawingUnreadable(f"图纸文件读不了：{type(exc).__name__}: {exc}") from exc
-    return "\n".join(f"【{title}】\n" + "\n".join(lines) for title, lines in drawing_sections(doc))
 
 
-def read_drawing_text(path: Path) -> str:
-    """读一张 DWG 或 DXF 图纸上的文字。DWG 没有转换程序时直接说明，不去猜。"""
+def read_dxf_text(path: Path) -> str:
+    return read_dxf(path, with_layouts=False)[0]
+
+
+def read_drawing(path: Path, *, with_layouts: bool) -> tuple[str, list[dict]]:
+    """读取原有文本及可选布局证据，DWG 只转换一次。"""
     if path.suffix.lower() == ".dxf":
-        return read_dxf_text(path)
+        return read_dxf(path, with_layouts=with_layouts)
     load_ezdxf_recover()  # 先查 ezdxf，免得转完才发现读不了
     converter = find_oda_converter()
     if converter is None:
         raise DrawingUnreadable(NO_ODA_REASON)
     with tempfile.TemporaryDirectory(prefix="qingtian-dwg-", ignore_cleanup_errors=True) as work:
-        return read_dxf_text(convert_dwg(path, converter, Path(work)))
+        return read_dxf(convert_dwg(path, converter, Path(work)), with_layouts=with_layouts)
+
+
+def read_drawing_text(path: Path) -> str:
+    """读 DWG 或 DXF 的兼容纯文本，供原有调用方使用。"""
+    return read_drawing(path, with_layouts=False)[0]

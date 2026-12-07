@@ -2,7 +2,7 @@
 
 迁移来源见 CHANGELOG《脚本来源》，按设计稿 v1 第十节改造：
 单一字体代码改为整套格式预设；正文与一至三级标题分设字体和字号（四、五级跟三级），
-西文字体可选；行距支持倍数、固定值、最小值；每个字段单独记录出处。
+西文字体可选；行距支持倍数、固定值、最小值；表格和图表题可单独设置并记录出处。
 
 INPUT: templates/format-presets.json; optional project-state.json; user field assignments
        (磅值或中文字号名，如"三号").
@@ -42,6 +42,14 @@ FORMAT_FIELDS = (
     *SPACING_FIELDS, "first_line_indent_chars", *PAGE_FIELDS, *MARGIN_FIELDS, *BOOL_FIELDS,
     *COLOR_FIELDS, "page_number_style",
 )
+# Optional overrides stay absent when inherited, so older locked formats keep the same record.
+GRAPHIC_FIELDS = {
+    f"{role}_{key}": base
+    for role in ("table", "caption")
+    for key, base in (("font", "body_font"), ("size_pt", "body_size_pt"),
+                      ("line_spacing_rule", "line_spacing_rule"), ("line_spacing", "line_spacing"))
+}
+ALL_FORMAT_FIELDS = (*FORMAT_FIELDS, *GRAPHIC_FIELDS)
 META_FIELDS = ("preset", "sources")
 
 LINE_RULES = {"multiple": "倍数", "exact": "固定值", "at_least": "最小值"}
@@ -64,7 +72,7 @@ FIELD_LABELS = {
     "heading2_font": "二级标题字体",
     "heading3_font": "三级标题字体（四、五级相同）",
     "latin_font": "西文和数字字体",
-    "body_size_pt": "正文字号（表格文字相同）",
+    "body_size_pt": "正文字号",
     "heading1_size_pt": "一级标题字号",
     "heading2_size_pt": "二级标题字号",
     "heading3_size_pt": "三级标题字号（四、五级相同）",
@@ -90,6 +98,14 @@ FIELD_LABELS = {
     "frame_color": "框线颜色",
     "title_bar_fill": "标题条底纹",
     "page_number_style": "页码样式",
+    "table_font": "表格字体",
+    "table_size_pt": "表格字号",
+    "table_line_spacing_rule": "表格行距方式",
+    "table_line_spacing": "表格行距值",
+    "caption_font": "图表题字体",
+    "caption_size_pt": "图表题字号",
+    "caption_line_spacing_rule": "图表题行距方式",
+    "caption_line_spacing": "图表题行距值",
 }
 LABEL_TO_FIELD = {label.split("（")[0]: key for key, label in FIELD_LABELS.items()}
 PAGE_NUMBER_STYLES = {"plain": "1", "dash": "— 1 —", "page_of_total": "第 1 页 共 N 页"}
@@ -151,13 +167,13 @@ def _preset_fields_and_sources(code: str, catalog: dict) -> tuple[dict, dict]:
     missing = [key for key in FORMAT_FIELDS if key not in base.get("fields", {})]
     if missing:
         raise ValueError(f"预设 {base_code} 缺少字段: {', '.join(missing)}")
-    unknown = set(preset.get("fields", {})) - set(FORMAT_FIELDS)
+    unknown = set(preset.get("fields", {})) - set(ALL_FORMAT_FIELDS)
     if unknown:
         raise ValueError(f"预设 {code} 含未知字段: {', '.join(sorted(unknown))}")
     fields = {**base["fields"], **preset.get("fields", {})}
     field_sources = preset.get("field_sources", {})
     sources = {}
-    for key in FORMAT_FIELDS:
+    for key in fields:
         if key in field_sources:
             sources[key] = field_sources[key]
         elif code == base_code or key in preset.get("fields", {}):
@@ -175,8 +191,8 @@ def _finite_number(key: str, value) -> float:
 
 def _check_font_fields(result: dict, catalog: dict) -> None:
     fonts = allowed_fonts(catalog)
-    for key in FONT_FIELDS:
-        if result[key] not in fonts:
+    for key in (*FONT_FIELDS, "table_font", "caption_font"):
+        if key in result and (not isinstance(result[key], str) or result[key] not in fonts):
             raise ValueError(f"{FIELD_LABELS[key]}不支持“{result[key]}”（可选: {'、'.join(sorted(fonts))}）")
     latin = catalog.get("fonts", {}).get("latin", [])
     if result["latin_font"] is not None and result["latin_font"] not in latin:
@@ -184,7 +200,9 @@ def _check_font_fields(result: dict, catalog: dict) -> None:
 
 
 def _check_numeric_fields(result: dict) -> None:
-    for key in SIZE_FIELDS:
+    for key in (*SIZE_FIELDS, "table_size_pt", "caption_size_pt"):
+        if key not in result:
+            continue
         number = _finite_number(key, result[key])
         if number <= 0 or number > 100 or number * 2 != round(number * 2):
             raise ValueError(f"{FIELD_LABELS[key]}须为不大于100的半磅倍数，当前为 {number}")
@@ -199,11 +217,10 @@ def _check_numeric_fields(result: dict) -> None:
             raise ValueError("页边距未留下足够的可打印区域")
 
 
-def _check_line_spacing(result: dict) -> None:
-    rule = result["line_spacing_rule"]
-    if rule not in LINE_RULES:
+def _check_line_spacing(rule, value, spacing_key: str, sizes: list[tuple[str, float]]) -> None:
+    if not isinstance(rule, str) or rule not in LINE_RULES:
         raise ValueError(f"行距方式不支持“{rule}”（可选: 倍数、固定值、最小值）")
-    value = _finite_number("line_spacing", result["line_spacing"])
+    value = _finite_number(spacing_key, value)
     if rule == "multiple":
         if not 0 < value <= 5:
             raise ValueError(f"倍数行距须在 0～5 倍之间，当前为 {value}")
@@ -213,11 +230,23 @@ def _check_line_spacing(result: dict) -> None:
         raise ValueError(f"{LINE_RULES[rule]}行距须为 1～200 磅且是 0.05 磅的整数倍，当前为 {value}")
     if rule == "exact":
         # 固定行距小于字号会切掉字形上下沿，任何用到该行距的字号都不得超过它。
-        for key in SIZE_FIELDS:
-            if result[key] > value:
+        for key, size in sizes:
+            if size > value:
                 raise ValueError(
-                    f"固定行距 {value} 磅小于{FIELD_LABELS[key]} {result[key]} 磅，文字会被裁切"
+                    f"固定行距 {value} 磅小于{FIELD_LABELS[key]} {size} 磅，文字会被裁切"
                 )
+
+
+def format_field_value(record: dict, key: str):
+    """Return an explicitly locked value or the body setting it inherits."""
+    if key in GRAPHIC_FIELDS and record.get(key) is None:
+        return record[GRAPHIC_FIELDS[key]]
+    return record[key]
+
+
+def graphic_text_format(record: dict, role: str) -> dict:
+    return {base: format_field_value(record, key) for key, base in GRAPHIC_FIELDS.items()
+            if key.startswith(role + "_")}
 
 
 def _check_style_fields(result: dict) -> None:
@@ -237,7 +266,7 @@ def _check_style_fields(result: dict) -> None:
 def _check_sources(sources) -> dict:
     if not isinstance(sources, dict):
         raise ValueError("sources 必须是对象")
-    unknown = set(sources) - set(FORMAT_FIELDS)
+    unknown = set(sources) - set(ALL_FORMAT_FIELDS)
     if unknown:
         raise ValueError(f"sources 含未知字段: {', '.join(sorted(unknown))}")
     for key, text in sources.items():
@@ -251,26 +280,34 @@ def normalize_document_format(value: dict | None = None, catalog: dict | None = 
     if value is not None and not isinstance(value, dict):
         raise ValueError("document_format 必须是对象")
     value = value or {}
-    unknown = set(value) - set(FORMAT_FIELDS) - set(META_FIELDS)
+    unknown = set(value) - set(ALL_FORMAT_FIELDS) - set(META_FIELDS)
     if unknown:
         raise ValueError(f"未知格式字段: {', '.join(sorted(unknown))}")
     catalog = catalog or load_catalog()
     code = value.get("preset", catalog["default_preset"])
     fields, sources = _preset_fields_and_sources(code, catalog)
-    result = {**fields, **{key: value[key] for key in FORMAT_FIELDS if key in value}}
+    result = {**fields, **{key: value[key] for key in ALL_FORMAT_FIELDS if key in value}}
+    for key in GRAPHIC_FIELDS:
+        if result.get(key) is None:
+            result.pop(key, None)
     sources.update(_check_sources(value.get("sources", {})))
     _check_font_fields(result, catalog)
     _check_numeric_fields(result)
-    _check_line_spacing(result)
+    _check_line_spacing(result["line_spacing_rule"], result["line_spacing"], "line_spacing",
+                        [(key, result[key]) for key in SIZE_FIELDS])
+    for role in ("table", "caption"):
+        spec = graphic_text_format(result, role)
+        _check_line_spacing(spec["line_spacing_rule"], spec["line_spacing"], f"{role}_line_spacing",
+                            [(f"{role}_size_pt", spec["body_size_pt"])])
     _check_style_fields(result)
     for key in BOOL_FIELDS:
         if not isinstance(result[key], bool):
             raise ValueError(f"{FIELD_LABELS[key]}（{key}）必须是布尔值")
     if result["blind_mode"] and result["require_page_numbers"]:
         raise ValueError("暗标模式不设页码：blind_mode 为是时 require_page_numbers 必须为否")
-    ordered = {key: result[key] for key in FORMAT_FIELDS}
+    ordered = {key: result[key] for key in ALL_FORMAT_FIELDS if key in result}
     ordered["preset"] = code
-    ordered["sources"] = {key: sources[key] for key in FORMAT_FIELDS}
+    ordered["sources"] = {key: sources.get(key, "自定义格式") for key in ALL_FORMAT_FIELDS if key in result}
     return ordered
 
 
@@ -290,7 +327,7 @@ def apply_format_settings(base: dict, settings: dict, source: str, catalog: dict
 def resolve_field_name(name: str) -> str:
     key = name.strip()
     key = LABEL_TO_FIELD.get(key, key)
-    if key not in FORMAT_FIELDS:
+    if key not in ALL_FORMAT_FIELDS:
         raise ValueError(f"未知格式字段: {name}（可用字段见 FIELD_LABELS）")
     return key
 
@@ -311,7 +348,10 @@ def parse_field_value(key: str, raw: str) -> str | float | bool | None:
     """Parse one user-typed value; Chinese size names convert to points (三号 → 16)."""
     key = resolve_field_name(key)
     text = raw.strip()
-    if key in FONT_FIELDS:
+    if key in GRAPHIC_FIELDS and text in {"同正文", "继承正文"}:
+        return None
+    base_key = GRAPHIC_FIELDS.get(key, key)
+    if base_key in FONT_FIELDS:
         return text
     if key == "latin_font":
         return None if text.lower() in SAME_AS_CHINESE else text
@@ -322,19 +362,21 @@ def parse_field_value(key: str, raw: str) -> str | float | bool | None:
         if lowered in FALSE_WORDS:
             return False
         raise ValueError(f"{FIELD_LABELS[key]}只接受 是/否（当前: {raw}）")
-    if key == "line_spacing_rule":
+    if base_key == "line_spacing_rule":
         rule = LINE_RULE_ALIASES.get(text.lower())
         if rule is None:
             raise ValueError(f"行距方式只接受 倍数、固定值、最小值（当前: {raw}）")
         return rule
-    if key in SIZE_FIELDS:
+    if base_key in SIZE_FIELDS:
         if text in CHINESE_SIZES:
             return CHINESE_SIZES[text]
         try:
             return _parse_number(text, ("磅", "pt"))
         except ValueError:
             raise ValueError(f"{FIELD_LABELS[key]}写磅值或中文字号名（{'、'.join(CHINESE_SIZES)}），当前: {raw}") from None
-    if key == "line_spacing":
+    if base_key == "line_spacing":
+        if text == "单倍" or text == "单倍行距":
+            return 1
         return _parse_number(text, ("磅", "pt", "倍"))
     if key in SPACING_FIELDS:
         return _parse_number(text, ("磅", "pt"))
@@ -369,7 +411,7 @@ def filter_presets(criteria: dict | None = None, catalog: dict | None = None) ->
     matches = []
     for code in catalog["presets"]:
         record = preset_format(code, catalog)
-        if all(record[key] == value for key, value in (criteria or {}).items()):
+        if all(format_field_value(record, key) == value for key, value in (criteria or {}).items()):
             matches.append(code)
     return matches
 
@@ -380,17 +422,18 @@ def size_name(points: float) -> str:
 
 
 def describe_value(key: str, record: dict) -> str:
-    value = record[key]
+    value = format_field_value(record, key)
+    base_key = GRAPHIC_FIELDS.get(key, key)
     if key in BOOL_FIELDS:
         return "是" if value else "否"
     if key == "latin_font":
         return value or "同中文"
-    if key in SIZE_FIELDS:
+    if base_key in SIZE_FIELDS:
         return size_name(value)
-    if key == "line_spacing_rule":
+    if base_key == "line_spacing_rule":
         return LINE_RULES[value]
-    if key == "line_spacing":
-        return f"{value:g} 倍" if record["line_spacing_rule"] == "multiple" else f"{value:g} 磅"
+    if base_key == "line_spacing":
+        return f"{value:g} 倍" if format_field_value(record, key + "_rule") == "multiple" else f"{value:g} 磅"
     if key in SPACING_FIELDS:
         return f"{value:g} 磅"
     if key == "first_line_indent_chars":
@@ -407,13 +450,14 @@ def describe_value(key: str, record: dict) -> str:
 
 
 def format_card_rows(record: dict) -> list[tuple[str, str, str]]:
-    return [(FIELD_LABELS[key], describe_value(key, record), record["sources"][key]) for key in FORMAT_FIELDS]
+    return [(FIELD_LABELS[key], describe_value(key, record), record["sources"][key])
+            for key in ALL_FORMAT_FIELDS if key in record]
 
 
 def fonts_needing_install(record: dict, catalog: dict | None = None) -> list[str]:
     """W8：评审端未安装的字体会被替换，版式和页数随之变化。"""
     needs = set((catalog or load_catalog()).get("fonts", {}).get("needs_install", []))
-    return sorted({record[key] for key in FONT_FIELDS} & needs)
+    return sorted({format_field_value(record, key) for key in (*FONT_FIELDS, "table_font", "caption_font")} & needs)
 
 
 def heading_tier(level: int) -> int:

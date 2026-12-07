@@ -33,7 +33,7 @@ from category_cards import control_point_prefill, project_cards
 from fact_resource_cards import card_template
 from project_cards import (FACT_CARD_FILE, MATRIX_FILE, RESOURCE_CARD_FILE, RULE_CARD_FILE, TECH_SCOPE,
                            TENDER_SPECIFIED, load_json, load_project, scoped_clauses)
-from response_matrix import check_matrix, expected_items, page_limit_value
+from response_matrix import PAGE_LIMIT_EXCLUDES_FRONT, check_matrix, expected_items, page_limit_scope, page_limit_value
 from rule_card_rows import REVIEW_PREFIX
 from site_limits import forbidden_objects, rewrite_point
 
@@ -128,7 +128,10 @@ def build_matrix(rule_card: dict, resource_card: dict, fact_card: dict | None = 
         raise ValueError(UNSPECIFIED_STOP)
     matrix = card_template("response-matrix.json")
     titles = [str(item.get("title") or "") for item in expected]
-    pages = page_budget(titles, rule_card, matrix["front_pages"] + matrix["reserve_pages"])
+    # 招标文件明确“不含封面和目录”时，封面与目录仍按 2 页（1 页封面 + 1 页目录）登记，不从正文上限中扣减
+    fixed = (matrix["reserve_pages"] if page_limit_scope(rule_card) == PAGE_LIMIT_EXCLUDES_FRONT
+             else matrix["front_pages"] + matrix["reserve_pages"])
+    pages = page_budget(titles, rule_card, fixed)
     clauses = scoped_clauses(rule_card, TECH_SCOPE)  # 去处为提交前清单的不在施组里预填落点（决策 4c-4A）
     cards, _ = project_cards(rule_card)  # 选到但没交付的卡先跳过，rule-card.md 已写明
     # 补疑、答疑禁止设堆场、办公区的，卡片总平面要点照常要求标注，代理只能逐条删（第 6b 步真实项目，决策 S6-A）

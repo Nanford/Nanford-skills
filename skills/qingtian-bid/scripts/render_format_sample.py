@@ -118,7 +118,8 @@ def user_source() -> str:
 
 def custom_fields(record: dict) -> list[str]:
     base = preset_format(record["preset"])
-    return [key for key in FIELD_LABELS if record[key] != base[key] or record["sources"][key] != base["sources"][key]]
+    return [key for key in FIELD_LABELS
+            if record.get(key) != base.get(key) or record["sources"].get(key) != base["sources"].get(key)]
 
 
 def format_card_markdown(record: dict, docx_path: Path, pdf_path: Path | None, pdf_note: str,

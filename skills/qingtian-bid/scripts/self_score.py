@@ -4,11 +4,17 @@ INPUT: <project>/project-state.json；analysis/rule-card.json（评审内容、�
        它列出的招标文件提取文本（ref 回查）；output/施工组织设计.docx；review/gate-report.json（经
        final_gate.report_issues）；review/自评/评分标准.json；--record 指向的评分表 JSON。
 OUTPUT: review/自评/评分标准.json（--init-standard 出候选）；评审材料.md 和 评分-待填.json（--packet）；
-        自评记录.json 和 自评报告.md（--record）；self_score_summary() 给进度摘要的一行；命令行。
+        自评记录.json 和 自评报告.md（--record）；外部标书体检.json 和 外部标书体检报告.md（--audit-pdf
+        离线体检外部/历史已投 PDF，并支持配合 --real-scores 做真实青天得分分布复盘校准；体检同时对照本项目
+        图纸和招标资料，列出 PDF 里没写到或只写到一处的专业、系统，即门禁 W15）；
+        self_score_summary() 给进度摘要的一行；命令行。
 POS: 阶段 7 之后可选的一步，不是门禁：不进任何阶段的完成条件，不进门禁的 ready，也不挡任何确认。分数是模拟的
      【推断】：脚本只按招标文件的评分标准和导则 2.2.2 的打分规则核对格式和边界，总分由脚本算；稿子好不好由独立
-     评审人（新会话或子代理）判断，做法见 references/self-score.md。只评本 Skill 出的、过了阶段 7 的成品（2A、3A）；
-     评外来标书、拿真实得分校准是以后的事（3B）。类人评审预演（rehearsal.py）仍然不出分数。
+     评审人（新会话或子代理）判断，做法见 references/self-score.md。模拟自评只评本 Skill 出的、过了阶段 7
+     的成品（2A、3A）；外部或历史已投 PDF 可通过 --audit-pdf 在本机离线体检并结合 --real-scores 复盘校准，
+     不改阶段状态、不覆盖本成品自评记录。类人评审预演（rehearsal.py）仍然不出分数。
+     打分口径（2026-12-07 用户定 A）：从分值的 75% 起评，高于起评分要写加分依据 gains；本项写了硬伤 defects
+     的，分数低于分值的 90%；整体打分的评审因素任一项有硬伤，整体分同样低于 90%。
 
 review/自评/评分标准.json（招标文件怎么打分，对照原文核实后 checked 改 true）:
   {"schema": "qingtian-self-score-standard/1",
@@ -20,7 +26,7 @@ review/自评/评分标准.json（招标文件怎么打分，对照原文核实�
 评分表（--record 的输入，--packet 出空表）:
   {"docx_sha256", "reviewer": 新会话|子代理,
    "items": [{"no", "title"?, "provided", "band", "score", "evidence": [成品原文], "reason", "full_reason",
-              "lost": [失分点], "fix": [怎么改]}],
+              "gains": [加分依据], "defects": [硬伤], "lost": [失分点], "fix": [怎么改]}],
    "units": [{"id", "band", "score", "reason", "full_reason"}]（只写含多项评审内容、整体打分的评审因素）}
 review/自评/自评记录.json:
   {"schema": "qingtian-self-score/1", "docx_sha256", "standard_sha256", "recorded_at", "reviewer", "items",
@@ -37,14 +43,20 @@ import sys
 from pathlib import Path
 from xml.etree import ElementTree
 
+from check_content_quality import repetition_hits
+from consistency_gates import (code_sequence_hits, facility_conflict_hits, parameter_conflict_hits,
+                               relative_timeline_hits, single_crane_group_hits, unit_object_hits)
+from coverage_gates import w15_hits
 from docx_effective_format import W
+from fact_resource_cards import FACT_CARD_FILE
 from final_gate import report_issues
-from project_cards import FINISHED_DOCX, RULE_CARD_FILE, file_sha256, load_json, load_project, now_text
+from project_cards import (FINISHED_DOCX, RULE_CARD_FILE, TECH_SCOPE, clause_keywords, file_sha256,
+                           load_json, load_project, now_text, scoped_clauses)
 from response_matrix import item_heading
 from rule_card_fields import RefLookup, cell, has_text, ref_issues, ref_text, tender_outputs
 from scan_docx_hygiene import is_heading1, load_parts, style_context
 from tender_text import TextIndex, build_index, find_all, ref_at
-from text_gates import compact
+from text_gates import DATE_UNITS, compact, number_tokens, w11_hits
 
 SELF_SCORE_DIR = "review/自评"
 STANDARD_FILE = f"{SELF_SCORE_DIR}/评分标准.json"
@@ -52,10 +64,14 @@ PACKET_FILE = f"{SELF_SCORE_DIR}/评审材料.md"
 BLANK_FILE = f"{SELF_SCORE_DIR}/评分-待填.json"
 RECORD_FILE = f"{SELF_SCORE_DIR}/自评记录.json"
 REPORT_FILE = f"{SELF_SCORE_DIR}/自评报告.md"
+AUDIT_FILE = f"{SELF_SCORE_DIR}/外部标书体检.json"
+AUDIT_REPORT_FILE = f"{SELF_SCORE_DIR}/外部标书体检报告.md"
 FACT_VIEW = "analysis/project-facts.md"
 GUIDE = "references/self-score.md"
 STANDARD_SCHEMA = "qingtian-self-score-standard/1"
 RECORD_SCHEMA = "qingtian-self-score/1"
+AUDIT_SCHEMA = "qingtian-pdf-audit/1"
+AUDIT_CODE_RE = re.compile(r"(?:GB|JGJ|DB\d+|CJJ|CECS|SL|JTJ|DL|YD|XF)(?:/T|/Z)?\s*\d{3,5}(?:[.\-]\d{1,4})?(?:-\d{4})?")
 # 写稿的会话看过矩阵和中间稿，评自己的稿有盲区；分数比预演的薄弱点更容易被带偏，所以只认独立的评审人
 REVIEWERS = ("新会话", "子代理")
 RANGE_METHOD, VALUE_METHOD = "区间", "固定分值"  # 导则 2.2.2 方法 1、方法 2
@@ -64,6 +80,12 @@ NOT_PROVIDED = "未提供"
 SIMULATED = "模拟，不是青天的评分"
 # 导则 2.2.2 方法 1：评分在该项分值 60% 及以下、90% 及以上的，须提出充足理由；方法 2：100% 和 0 分须写明充足理由
 LOW_SHARE, HIGH_SHARE = 0.6, 0.9
+# 打分口径（2026-12-07 用户定 A）：一个真实项目同一版成品三次模拟 90.5～92 分，真实技术分 70.86 分，评审人
+# "找到证据就给优秀"系统性偏高。改为从分值的 75%（示范文本良好档 60～90 的中值）起评，往上加要说清加在哪；
+# 硬伤（HIGH_SHARE 封顶）不再只扣几分。75% 是经验取值【推断】，攒到更多真实得分后再校
+ANCHOR_SHARE = 0.75
+CALIBRATION_NOTE = ("2026-12 一个真实项目，同一版成品三次模拟 90.5～92 分，真实技术分（5 位评委平均）70.86 分。"
+                    "此后改为从分值的 75% 起评、硬伤封顶，仍没有用足够多的真实得分校准")
 EPSILON = 1e-9
 MIN_QUOTE_CHARS, MAX_QUOTE_CHARS = 6, 200
 MAX_REASON_CHARS = 400
@@ -74,10 +96,15 @@ PROMISE_WORDS = re.compile(
     r"|(?:能|可以|可|肯定|一定|准能|保证)(?:中标|入围|进入?前\s*[0-9一二三四五六七八九十]+\s*名?)"
     r"|保证(?:得分|高分|优秀)")
 SHEET_FIELDS = {"docx_sha256", "reviewer", "items", "units"}
-RECORD_ITEM_FIELDS = ("no", "provided", "band", "score", "evidence", "reason", "full_reason", "lost", "fix")
+RECORD_ITEM_FIELDS = ("no", "provided", "band", "score", "evidence", "reason", "full_reason", "gains", "defects",
+                      "lost", "fix")
 ITEM_FIELDS = {"title", *RECORD_ITEM_FIELDS}
 UNIT_FIELDS = {"id", "band", "score", "reason", "full_reason"}
-LIST_LABELS = {"lost": "失分点", "fix": "怎么改"}
+LIST_LABELS = {"gains": "加分依据", "defects": "硬伤", "lost": "失分点", "fix": "怎么改"}
+DEFECT_MARK = "【硬伤】"
+# 硬伤是机器能复算、能查出来的错，青天公开架构里有跨表跨章复算和现行规范核查（hefei-rules.md 第三节）
+DEFECT_KINDS = ("跨章、跨表的数值、编号或代号对不上；规范编号写错或写成已废止的版本；计量单位和对象对不上；"
+                "关键内容只在图片里、正文没有对应的数值；和招标文件、补疑、图纸或事实卡不符")
 DONE, STALE, UNREADABLE, NOT_DONE = "已做", "要重评", "记录读不出", "未做"
 # 示范文本的档次写法"一般得0分＜F≤60分"；只用来出候选，核实靠人对原文
 BAND_TEXT = re.compile(r"(?P<name>[一-鿿]{2,4}?)得?(?P<low>\d+(?:\.\d+)?)分?(?P<lo>[＜<≤])F"
@@ -129,6 +156,15 @@ def full_reason_rule(unit: dict) -> str:
     if unit["method"] == VALUE_METHOD:
         return "评为满分或 0 分，要写充足理由 full_reason（导则 2.2.2 方法 2）"
     return "评分在分值的 60% 及以下或 90% 及以上，要写充足理由 full_reason（导则 2.2.2 方法 1）"
+
+
+def anchor_score(unit: dict) -> float:
+    return unit["points"] * ANCHOR_SHARE
+
+
+def defect_cap(unit: dict) -> float:
+    """写了硬伤的，分数要低于这个数。示范文本的区间法就是进不了优秀档。"""
+    return unit["points"] * HIGH_SHARE
 
 
 def scale_text(unit: dict) -> str:
@@ -381,6 +417,21 @@ def unit_lines(unit: dict) -> list[str]:
             f"- 出处：{ref_text(unit['criteria_ref'])}", ""]
 
 
+def rule_lines(units: list[dict]) -> list[str]:
+    """打分口径写进评审材料：评审人一打开就看到起评分和封顶线，不靠提示词记住。真实得分不写进来，免得评审人往上凑。"""
+    lines = ["## 二、打分口径", ""]
+    for unit in units:
+        anchor, cap = number_text(anchor_score(unit)), number_text(defect_cap(unit))
+        lines.append(f"- {unit['id']}：每项从 {anchor} 分起评（分值的 75%）；高于 {anchor} 分的，在 gains 逐条写加分依据；"
+                     f"写了硬伤 defects 的，分数要低于 {cap} 分")
+    return lines + [
+        "- 加分只认本项目特有的内容：具体部位、工程量、图纸参数、工序安排，去掉项目名后仍然只适用于本项目。"
+        "通用做法、规范条文转述、没有依据的数字不加分",
+        f"- 硬伤逐条写清在哪、错在哪：{DEFECT_KINDS}。拿不准的（如规范是否已改版、改了编号）不算硬伤，"
+        "写进 lost 并标【存疑】：一条硬伤就封顶，误判比漏判代价大",
+        "- 整体打分的评审因素，任一项写了硬伤，整体分也要低于分值的 90%", ""]
+
+
 def packet_text(context: dict) -> str:
     lines = ["# 模拟自评的评审材料", "",
              f"> {SIMULATED}。评审人只看这份材料和事实卡 {FACT_VIEW}，不看响应矩阵、中间稿、门禁报告和写稿时的对话。",
@@ -388,7 +439,8 @@ def packet_text(context: dict) -> str:
              "## 一、评分标准（招标文件原文）", ""]
     for unit in context["standard"]["units"]:
         lines += unit_lines(unit)
-    lines += ["## 二、成品正文（按一级标题分节）", ""]
+    lines += rule_lines(context["standard"]["units"])
+    lines += ["## 三、成品正文（按一级标题分节）", ""]
     for no, title in context["items"].items():
         lines += [f"### 第 {no} 项　{title}", ""]
         for text in context["sections"][no] or ["（这一节没有正文）"]:
@@ -400,7 +452,7 @@ def blank_sheet(context: dict) -> dict:
     multi = [unit for unit in context["standard"]["units"] if len(unit["items"]) > 1]
     return {"docx_sha256": context["docx_sha256"], "reviewer": "",
             "items": [{"no": no, "title": title, "provided": True, "band": None, "score": None, "evidence": [],
-                       "reason": "", "full_reason": "", "lost": [], "fix": []}
+                       "reason": "", "full_reason": "", "gains": [], "defects": [], "lost": [], "fix": []}
                       for no, title in context["items"].items()],
             "units": [{"id": unit["id"], "band": None, "score": None, "reason": "", "full_reason": ""}
                       for unit in multi]}
@@ -483,6 +535,19 @@ def loss_issues(entry: dict, unit: dict, label: str) -> list[str]:
     return issues
 
 
+def calibration_issues(entry: dict, unit: dict, label: str) -> list[str]:
+    """打分口径：高于起评分要说清加在哪；写了硬伤的不进分值的 90% 及以上。"""
+    score, gains, defects = entry.get("score"), entry.get("gains"), entry.get("defects")
+    if not is_number(score) or not isinstance(gains, list) or not isinstance(defects, list):
+        return []  # 格式问题由 text_issues 和 judged_issues 报
+    issues = []
+    if score > anchor_score(unit) + EPSILON and not gains:
+        issues.append(f"{label}：高于起评分 {number_text(anchor_score(unit))} 分，要在 gains 写本项目针对性的加分依据")
+    if defects and score >= defect_cap(unit) - EPSILON:
+        issues.append(f"{label}：写了硬伤 defects，分数要低于 {number_text(defect_cap(unit))} 分（分值的 90%）")
+    return issues
+
+
 def text_value_issues(name: str, text: object, label: str) -> list[str]:
     if text in (None, ""):
         return []
@@ -521,7 +586,7 @@ def item_issues(entry: dict, unit: dict, context: dict) -> list[str]:
     issues += judged_issues(entry, unit, label)
     issues += evidence_issues(entry, no, context["sections"], label)
     issues += text_issues(entry, label)
-    return issues + loss_issues(entry, unit, label)
+    return issues + loss_issues(entry, unit, label) + calibration_issues(entry, unit, label)
 
 
 def items_issues(entries: object, context: dict, unit_of: dict[int, dict]) -> list[str]:
@@ -543,6 +608,24 @@ def spread_issues(entry: dict, unit: dict, scores: dict[int, float], label: str)
     return []
 
 
+def flawed_items(item_entries: object) -> list[int]:
+    """写了硬伤的评审内容编号。"""
+    if not isinstance(item_entries, list):
+        return []
+    return [entry["no"] for entry in item_entries
+            if isinstance(entry, dict) and isinstance(entry.get("defects"), list) and entry["defects"]]
+
+
+def unit_cap_issues(entry: dict, unit: dict, flawed: list[int], label: str) -> list[str]:
+    """整体分也封顶：否则几项高分就把别处的硬伤摊平了，整体照样进优秀。"""
+    own = [no for no in flawed if no in unit["items"]]
+    score = entry.get("score")
+    if not own or not is_number(score) or score < defect_cap(unit) - EPSILON:
+        return []
+    where = "、".join(f"第 {no} 项" for no in own)
+    return [f"{label}：{where}写了硬伤，整体分要低于 {number_text(defect_cap(unit))} 分（分值的 90%）"]
+
+
 def item_scores(item_entries: object) -> dict[int, float]:
     if not isinstance(item_entries, list):
         return {}
@@ -558,7 +641,7 @@ def units_issues(entries: object, context: dict, item_entries: object) -> list[s
     if ids != [unit["id"] for unit in multi]:
         expected = "、".join(unit["id"] for unit in multi) or "没有，写空列表"
         return [f"units 只写整体打分的评审因素（{expected}），按顺序各一条；单独打分的评审因素用该项的分"]
-    scores = item_scores(item_entries)
+    scores, flawed = item_scores(item_entries), flawed_items(item_entries)
     issues = []
     for entry, unit in zip(entries, multi):
         label = f"{unit['id']} {unit['name']}"
@@ -566,6 +649,7 @@ def units_issues(entries: object, context: dict, item_entries: object) -> list[s
         issues += judged_issues(entry, unit, label)
         issues += text_issues(entry, label, lists=())
         issues += spread_issues(entry, unit, scores, label)
+        issues += unit_cap_issues(entry, unit, flawed, label)
     return issues
 
 
@@ -641,6 +725,8 @@ def reason_cell(entry: dict) -> str:
     parts = [entry["reason"]]
     if entry.get("full_reason"):
         parts.append(f"充足理由：{entry['full_reason']}")
+    if entry.get("gains"):
+        parts.append("加分依据：" + "；".join(entry["gains"]))
     if entry.get("evidence"):
         parts.append("出处：" + "；".join(f"“{quote}”" for quote in entry["evidence"]))
     return cell("\n".join(parts))
@@ -651,8 +737,9 @@ def item_row(entry: dict, unit: dict, title: str) -> str:
     points = f"整体 {number_text(unit['points'])} 分" if whole else number_text(unit["points"])
     criteria = f"见 {unit['id']}" if whole else cell(unit["criteria_text"])
     band = NOT_PROVIDED if entry["provided"] is False else entry.get("band")
+    lost = [f"{DEFECT_MARK}{defect}" for defect in entry.get("defects") or []] + entry["lost"]
     return (f"| {entry['no']}. {cell(title)} | {points} | {criteria} | {band_cell(unit, band)} | "
-            f"{number_text(entry['score'])} | {reason_cell(entry)} | {cell('；'.join(entry['lost']))} | "
+            f"{number_text(entry['score'])} | {reason_cell(entry)} | {cell('；'.join(lost))} | "
             f"{cell('；'.join(entry['fix']))} |")
 
 
@@ -687,15 +774,27 @@ USAGE_LINES = [
 ]
 
 
+def defect_line(entries: list[dict]) -> str:
+    """硬伤单列一行：它们压住档次上限，比一般失分点要先改。"""
+    flawed = [(entry["no"], len(entry["defects"])) for entry in entries if entry.get("defects")]
+    if not flawed:
+        return "- 硬伤：评审人没有记"
+    where = "、".join(f"第 {no} 项 {count} 处" for no, count in flawed)
+    return (f"- 硬伤：{sum(count for _, count in flawed)} 处（{where}），这些项和所在的整体打分都低于分值的 90%，"
+            f"逐项表里标“{DEFECT_MARK}”，建议先改")
+
+
 def render_report(record: dict, standard: dict, items: dict[int, str]) -> str:
     units = {no: unit for unit in standard["units"] for no in unit["items"]}
     lines = ["# 模拟自评报告", "",
              f"> **{SIMULATED}。** 青天和评委怎么打分没有公开。这份报告按招标文件的评分标准和导则 2.2.2 的打分规则，"
              "由独立评审人模拟打分【推断】，只用来找失分点、决定改哪里；不能当预期得分，也不能据此判断能否入围、中标。", "",
+             f"> 已知偏差：{CALIBRATION_NOTE}。", "",
              f"- 成品：{FINISHED_DOCX}（sha256 {record['docx_sha256'][:12]}…）。成品再存过，这份报告作废",
              f"- 评审人：{record['reviewer']}；时间：{record['recorded_at']}",
              f"- 模拟总分：**{number_text(record['total'])} / {number_text(record['total_points'])}**"
-             "（脚本按各评审因素的模拟得分相加）", "",
+             "（脚本按各评审因素的模拟得分相加）",
+             defect_line(record["items"]), "",
              *summary_lines(record, standard), "## 二、评分标准原文", ""]
     for unit in standard["units"]:
         lines.append(f"- {unit['id']} {unit['name']}（{number_text(unit['points'])} 分；{scale_text(unit)}）："
@@ -757,6 +856,268 @@ def self_score_summary(project_dir: Path, state: dict) -> str:
     return f"还没做。可选，做法见 {GUIDE}，不做也不挡阶段 8"
 
 
+# ---------- 外部 PDF 离线体检与真实得分复盘校准 ----------
+
+def parse_real_scores(raw: str) -> list[float]:
+    """解析逗号、顿号或空格分隔的评委实测得分列表（如 4.23,4.25,4.24）。"""
+    tokens = [tok.strip() for tok in re.split(r"[,，、;\s]+", raw.strip()) if tok.strip()]
+    if not tokens:
+        raise ValueError("--real-scores 不能为空，须给出至少一个数字得分")
+    scores: list[float] = []
+    for tok in tokens:
+        val = to_number(tok)
+        if val is None or val < 0:
+            raise ValueError(f"--real-scores 含无效得分“{tok}”")
+        scores.append(val)
+    return scores
+
+
+def extract_pdf_audit_data(pdf_path: Path) -> dict:
+    """纯本机提取外部 PDF 页数、每页文本，以及（本机装有 PyMuPDF 时）字号分布。"""
+    pdf_path = pdf_path.expanduser().resolve()
+    if not pdf_path.is_file():
+        raise ValueError(f"外部 PDF 不存在：{pdf_path}")
+    if pdf_path.suffix.lower() != ".pdf":
+        raise ValueError(f"--audit-pdf 仅支持 PDF 文件：{pdf_path.name}")
+    font_sizes: dict[str, int] = {}
+    page_texts: list[str] = []
+    try:
+        import fitz  # type: ignore
+        with fitz.open(str(pdf_path)) as doc:
+            for page in doc:
+                page_texts.append(page.get_text("text") or "")
+                for block in (page.get_text("dict") or {}).get("blocks") or []:
+                    if block.get("type") != 0:
+                        continue
+                    for line in block.get("lines") or []:
+                        for span in line.get("spans") or []:
+                            chars = len((span.get("text") or "").strip())
+                            if chars:
+                                key = f"{round(float(span.get('size', 0.0)), 1)}pt"
+                                font_sizes[key] = font_sizes.get(key, 0) + chars
+    except ImportError:
+        try:
+            from pypdf import PdfReader
+        except ImportError as exc:
+            raise ValueError(f"缺少 pypdf，无法读取 PDF：{exc}") from exc
+        reader = PdfReader(str(pdf_path))
+        page_texts = [(page.extract_text() or "") for page in reader.pages]
+    top_fonts = sorted(font_sizes.items(), key=lambda pair: pair[1], reverse=True)[:5]
+    return {"path": str(pdf_path), "sha256": file_sha256(pdf_path), "pages": len(page_texts),
+            "page_texts": page_texts, "top_fonts": [{"size": k, "chars": v} for k, v in top_fonts]}
+
+
+def infer_full_points(rule_card: dict, explicit: float | None = None) -> float | None:
+    if explicit is not None:
+        if explicit <= 0:
+            raise ValueError("--full-points 须大于 0")
+        return explicit
+    grading = cell(rule_card.get("grading"))
+    m = re.search(r"施工组织设计[^\d]{0,12}(\d+(?:\.\d+)?)\s*分", grading) or re.search(r"(\d+(?:\.\d+)?)\s*分", grading)
+    return float(m.group(1)) if m else None
+
+
+def analyze_real_scores(scores: list[float], full_points: float | None = None) -> dict:
+    """统计多路评委/AI 类人真实得分的均值、极差、标准差与一致性信号（不预测排名与中标）。"""
+    mean = sum(scores) / len(scores)
+    lo, hi = min(scores), max(scores)
+    spread = round(hi - lo, 4)
+    variance = sum((s - mean) ** 2 for s in scores) / len(scores)
+    stdev = round(math.sqrt(variance), 4)
+    result: dict = {
+        "scores": scores,
+        "count": len(scores),
+        "mean": round(mean, 2),
+        "min": lo,
+        "max": hi,
+        "spread": spread,
+        "stdev": stdev,
+        "full_points": full_points,
+    }
+    if full_points and full_points > 0:
+        ratio = mean / full_points
+        spread_ratio = spread / full_points
+        result["score_ratio"] = round(ratio, 4)
+        result["spread_ratio"] = round(spread_ratio, 4)
+        if len(scores) >= 3:
+            if spread_ratio <= 0.015:
+                signal = "极窄分差（多路 AI 类人评审强一致特征：各章证据得分较均衡，无明显崩盘短板，也未跨过 90% 优秀门槛）"
+            elif spread_ratio <= 0.05:
+                signal = "较窄分差（以 AI 基准分为主，各路关注度权重或人工复核呈小幅浮动）"
+            else:
+                signal = "分差较宽（存在明显关注度差异、单项短板或人工复核改判）"
+            result["signal"] = signal
+    return result
+
+
+def audit_external_pdf(
+    project_dir: Path,
+    pdf_path: Path,
+    *,
+    real_scores: list[float] | None = None,
+    full_points: float | None = None,
+) -> dict:
+    """离线对照本项目规则卡与事实卡体检外部/历史已投 PDF，并可选结合真实得分生成复盘校准报告。"""
+    project_dir, _ = load_project(project_dir)
+    extracted = extract_pdf_audit_data(pdf_path)
+    full_text = "\n".join(extracted["page_texts"])
+    flat = compact(full_text)
+    net_chars = len(flat)
+    pages = extracted["pages"]
+    quant_count = sum(1 for _, unit in number_tokens(full_text) if unit not in DATE_UNITS)
+    quant_per_1k = round(quant_count * 1000 / max(net_chars, 1), 2)
+    codes = sorted({re.sub(r"\s+", "", code) for code in AUDIT_CODE_RE.findall(full_text)})
+
+    rule_path = project_dir / RULE_CARD_FILE
+    fact_path = project_dir / FACT_CARD_FILE
+    rule_card = load_json(rule_path, "规则卡") if rule_path.is_file() else {}
+    fact_card = load_json(fact_path, "事实卡") if fact_path.is_file() else None
+
+    chapters: list[dict] = []
+    for entry in (rule_card.get("review_items") or {}).get("value") or []:
+        if not isinstance(entry, dict) or not entry.get("title"):
+            continue
+        title = str(entry["title"]).strip()
+        core = re.sub(r"[（(].*$", "", title).strip() or title
+        exact_hit = compact(title) in flat
+        core_hit = compact(core) in flat
+        chapters.append({"no": entry.get("no"), "title": title, "exact_match": exact_hit, "core_match": core_hit})
+
+    mandatory_hit, mandatory_missed = [], []
+    for clause in scoped_clauses(rule_card, TECH_SCOPE) if rule_card else []:
+        for word in clause_keywords(clause):
+            bucket = mandatory_hit if compact(word) in flat else mandatory_missed
+            if word not in bucket:
+                bucket.append(word)
+
+    verbatim_hit, verbatim_missed = [], []
+    for fact in (fact_card or {}).get("facts") or []:
+        if not isinstance(fact, dict):
+            continue
+        for term in fact.get("verbatim_terms") or []:
+            term_s = str(term).strip()
+            if not term_s:
+                continue
+            bucket = verbatim_hit if compact(term_s) in flat else verbatim_missed
+            if term_s not in bucket:
+                bucket.append(term_s)
+
+    deprecated_hits = w11_hits(full_text)
+    repeat_hits = repetition_hits(full_text)
+    consistency_hits = (
+        (relative_timeline_hits(full_text, rule_card, fact_card) if rule_card else [])
+        + facility_conflict_hits(full_text)
+        + single_crane_group_hits(full_text, None)
+        + code_sequence_hits(full_text)
+        + unit_object_hits(full_text)
+        + parameter_conflict_hits(full_text)
+    )
+    # 模拟评审只读评分标准和标书，看不见图纸上有、标书里没写的专业（2026-12-07 一个真实项目因此高估约 20 分）
+    coverage_hits = w15_hits(project_dir, [full_text])
+    inferred_points = infer_full_points(rule_card, full_points) if rule_card or full_points else None
+    calibration = analyze_real_scores(real_scores, inferred_points) if real_scores else None
+
+    record = {
+        "schema": AUDIT_SCHEMA,
+        "audited_at": now_text(),
+        "pdf": Path(extracted["path"]).name,
+        "pdf_sha256": extracted["sha256"],
+        "metrics": {
+            "pages": pages,
+            "net_chars": net_chars,
+            "chars_per_page": round(net_chars / max(pages, 1), 1),
+            "quant_count": quant_count,
+            "quant_per_1k": quant_per_1k,
+            "standard_codes_count": len(codes),
+            "top_fonts": extracted["top_fonts"],
+        },
+        "chapters": chapters,
+        "mandatory_keywords": {"hit": mandatory_hit, "missed": mandatory_missed},
+        "verbatim_terms": {"hit": verbatim_hit, "missed": verbatim_missed},
+        "warnings": {
+            "deprecated_standards": [entry["match"] for entry in deprecated_hits],
+            "repetition": [entry["message"] for entry in repeat_hits],
+            "consistency": [entry["message"] for entry in consistency_hits],
+            "coverage": [entry["message"] for entry in coverage_hits],
+        },
+        "calibration": calibration,
+    }
+    out_json = project_dir / AUDIT_FILE
+    out_md = project_dir / AUDIT_REPORT_FILE
+    out_json.parent.mkdir(parents=True, exist_ok=True)
+    out_json.write_text(json.dumps(record, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    out_md.write_text(render_audit_report(record), encoding="utf-8")
+    return {"record": record, "json": AUDIT_FILE, "report": AUDIT_REPORT_FILE}
+
+
+def render_audit_report(record: dict) -> str:
+    m = record["metrics"]
+    lines = [
+        "# 外部标书离线体检与得分复盘报告",
+        "",
+        "> 仅本机离线体检与复盘校准（R26），不改动项目阶段状态，不替代官方评标，不预测入围与中标。",
+        "",
+        f"- 体检对象：`{record['pdf']}`（sha256 `{record['pdf_sha256'][:12]}`）",
+        f"- 体检时间：{record['audited_at']}",
+        f"- 规模与量化密度：{m['pages']} 页 / 净字数 {m['net_chars']} 字（约 {m['chars_per_page']} 字/页）"
+        f" / 量化指标 {m['quant_count']} 处（{m['quant_per_1k']} 处/千字） / 规范编号 {m['standard_codes_count']} 个",
+    ]
+    if m.get("top_fonts"):
+        fonts_txt = "、".join(f"{f['size']}({f['chars']}字)" for f in m["top_fonts"])
+        lines.append(f"- 字号分布（前 5）：{fonts_txt}")
+    cal = record.get("calibration")
+    if cal:
+        ratio = f"（得分率 {cal['score_ratio']:.1%}）" if "score_ratio" in cal else ""
+        pts = f"/{number_text(cal['full_points'])}" if cal.get("full_points") else ""
+        lines += [
+            "",
+            "## 真实得分分布校准",
+            "",
+            f"- 实测得分（共 {cal['count']} 路）：{', '.join(number_text(s) for s in cal['scores'])}",
+            f"- 均值：**{number_text(cal['mean'])}{pts}**{ratio}；区间：{number_text(cal['min'])}～{number_text(cal['max'])}"
+            f"；极差：{cal['spread']}；标准差：{cal['stdev']}",
+        ]
+        if cal.get("signal"):
+            lines.append(f"- 分布判读：{cal['signal']}")
+    if record["chapters"]:
+        exact_cnt = sum(1 for c in record["chapters"] if c["exact_match"])
+        core_cnt = sum(1 for c in record["chapters"] if c["core_match"])
+        lines += ["", "## 评审项标题核对", "",
+                  f"- 评审内容核心命中：{core_cnt}/{len(record['chapters'])}；原文完整一致：{exact_cnt}/{len(record['chapters'])}"]
+        for c in record["chapters"]:
+            if not c["exact_match"]:
+                state = "仅核心词命中（括号或后缀省略）" if c["core_match"] else "未命中"
+                lines.append(f"  - 第 {c['no']} 项「{c['title']}」：{state}")
+    mk = record["mandatory_keywords"]
+    vt = record["verbatim_terms"]
+    lines += [
+        "",
+        "## 关键原词命中核查",
+        "",
+        f"- 强制/招标指定关键词：命中 {len(mk['hit'])}/{len(mk['hit']) + len(mk['missed'])}",
+    ]
+    if mk["missed"]:
+        lines.append(f"  - 未命中：{'、'.join(mk['missed'])}")
+    if vt["hit"] or vt["missed"]:
+        lines.append(f"- 事实卡专有原词（verbatim_terms）：命中 {len(vt['hit'])}/{len(vt['hit']) + len(vt['missed'])}")
+        if vt["missed"]:
+            lines.append(f"  - 未命中：{'、'.join(vt['missed'])}")
+    w = record["warnings"]
+    lines += ["", "## 自动核查发现的风险与扣分线索", ""]
+    if w["consistency"]:
+        lines += [f"- [逻辑一致性] {msg}" for msg in w["consistency"]]
+    if w["deprecated_standards"]:
+        lines.append(f"- [旧版/废止规范] {'、'.join(w['deprecated_standards'])}")
+    if w["repetition"]:
+        lines += [f"- [机械模板重复] {msg}" for msg in w["repetition"][:10]]
+    coverage = w.get("coverage") or []  # 2026-12-07 之前的体检记录没有这一项
+    lines += [f"- [图纸和招标资料里的专业没写到] {msg}" for msg in coverage]
+    if not (w["consistency"] or w["deprecated_standards"] or w["repetition"] or coverage):
+        lines.append("- 未检出明显月序超工期、单塔/群塔冲突、代号断号、单位与对象错配、同一参数前后不一致、废止规范、高频模板标签，"
+                     "也没有图纸和招标资料里多处出现而标书没写到的专业。")
+    return "\n".join(lines) + "\n"
+
+
 # ---------- 命令行 ----------
 
 def status_text(project_dir: Path, state: dict) -> str:
@@ -777,6 +1138,10 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     action.add_argument("--check-standard", action="store_true", help="校验评分标准（分值、档次、出处、覆盖）。")
     action.add_argument("--packet", action="store_true", help="给独立评审人出评审材料和空评分表（阶段 7 完成后）。")
     action.add_argument("--record", type=Path, metavar="JSON", help="核对评审人填好的评分表，存记录、出自评报告。")
+    action.add_argument("--audit-pdf", type=Path, metavar="PDF",
+                        help="本机离线体检外部或历史已投 PDF，对照规则卡与事实卡出复盘报告（不改阶段状态）。")
+    parser.add_argument("--real-scores", default="", help="配合 --audit-pdf 使用：多路实测得分（逗号或空格分隔，如 4.23,4.25,4.24）。")
+    parser.add_argument("--full-points", type=float, default=None, help="配合 --audit-pdf 使用：满分值（不传时尝试从规则卡识别）。")
     return parser.parse_args(argv)
 
 
@@ -797,6 +1162,16 @@ def run(args: argparse.Namespace) -> tuple[str, int]:
         result = write_packet(project_dir)
         return (f"评审材料：{result['packet']}\n空评分表：{result['blank']}\n"
                 f"交给新会话或子代理，按 {GUIDE} 第三节评；评完用 --record 存。"), 0
+    if args.audit_pdf:
+        scores = parse_real_scores(args.real_scores) if args.real_scores.strip() else None
+        result = audit_external_pdf(project_dir, args.audit_pdf, real_scores=scores, full_points=args.full_points)
+        m = result["record"]["metrics"]
+        cal = result["record"].get("calibration")
+        cal_line = (f"\n真实得分均值：{number_text(cal['mean'])}（极差 {cal['spread']}，{cal.get('signal', '已记录')}）"
+                    if cal else "")
+        return (f"外部标书离线体检完成：{result['report']}\n"
+                f"规模：{m['pages']} 页 / 净字数 {m['net_chars']} 字 / 量化指标 {m['quant_count']} 处"
+                f"（{m['quant_per_1k']} 处/千字）{cal_line}"), 0
     if args.record:
         record_self_score(project_dir, args.record)
     return status_text(project_dir, state), 0

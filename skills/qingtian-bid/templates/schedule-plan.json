@@ -1,0 +1,63 @@
+{
+  "schema_version": 1,
+  "project_name": "公共服务用房改造工程（示例）",
+  "start_date": "2026-12-08",
+  "duration_days": 210,
+  "activities": [
+    {"id": "T01", "name": "进场复测与围护", "from": 1, "to": 2, "days": 12},
+    {"id": "T02", "name": "保护性拆除", "from": 2, "to": 3, "days": 28},
+    {"id": "T03", "name": "结构补强", "from": 3, "to": 5, "days": 32},
+    {"id": "T04", "name": "机电干管敷设", "from": 5, "to": 8, "days": 44},
+    {"id": "T05", "name": "吊顶与墙地面施工", "from": 8, "to": 10, "days": 49},
+    {"id": "T06", "name": "末端设备安装", "from": 10, "to": 12, "days": 22},
+    {"id": "T07", "name": "系统联调与检测", "from": 12, "to": 14, "days": 15},
+    {"id": "T08", "name": "竣工验收与移交", "from": 14, "to": 15, "days": 8},
+    {"id": "T09", "name": "屋面基层处理", "from": 2, "to": 4, "days": 19},
+    {"id": "T10", "name": "屋面防水与保护", "from": 4, "to": 5, "days": 21},
+    {"id": "T11", "name": "外墙修补", "from": 3, "to": 6, "days": 42},
+    {"id": "T12", "name": "外窗更换及收口", "from": 6, "to": 10, "days": 26},
+    {"id": "T13", "name": "通风管道安装", "from": 3, "to": 7, "days": 53},
+    {"id": "T14", "name": "风量平衡测试", "from": 7, "to": 14, "days": 28},
+    {"id": "T15", "name": "消防管线安装", "from": 5, "to": 9, "days": 38},
+    {"id": "T16", "name": "消防设备安装", "from": 9, "to": 12, "days": 27},
+    {"id": "T17", "name": "智能化布线", "from": 5, "to": 11, "days": 63},
+    {"id": "T18", "name": "智能化设备调试", "from": 11, "to": 14, "days": 21},
+    {"id": "T19", "name": "室外管沟施工", "from": 8, "to": 13, "days": 46},
+    {"id": "T20", "name": "室外场地恢复", "from": 13, "to": 15, "days": 24},
+    {"id": "T21", "name": "档案整理与预验收", "from": 10, "to": 15, "days": 31},
+    {"from": 9, "to": 11, "days": 0}
+  ],
+  "milestones": [
+    {"event": 2, "name": "复测交底完成"},
+    {"event": 3, "name": "拆除完成"},
+    {"event": 5, "name": "结构作业验收"},
+    {"event": 8, "name": "干管隐检完成"},
+    {"event": 10, "name": "装饰面层完成"},
+    {"event": 12, "name": "末端安装完成"},
+    {"event": 14, "name": "联调完成"},
+    {"event": 15, "name": "竣工移交"}
+  ],
+  "shutdowns": [
+    {"start_day": 59, "days": 9, "name": "节日期间停工"}
+  ],
+  "weather_allowances": [
+    {"factor": "低温", "start_day": 25, "end_day": 83, "days": 6, "handling": "计入工序", "activities": ["T03", "T10"],
+     "method": "往年同期日最低气温低于5℃的天数×结构胶粘与屋面防水在时段内的作业天数占比，取整", "source": "【推断】示例数据，实际项目查当地气象台累年气候统计并附链接"},
+    {"factor": "节假日", "start_day": 25, "end_day": 27, "days": 1, "handling": "计入工序", "activities": ["T02"],
+     "method": "元旦放假3天，拆除班组轮休不停工，按1天折减", "source": "【推断】示例数据，实际项目按国务院办公厅当年节假日安排通知（中国政府网）并附链接"},
+    {"factor": "节假日", "start_day": 59, "end_day": 67, "days": 9, "handling": "停工区间", "activities": [],
+     "method": "春节放假调休及前后返乡，整段停工", "source": "【推断】示例数据，实际项目按国务院办公厅当年节假日安排通知（中国政府网）并附链接"},
+    {"factor": "降雨", "start_day": 84, "end_day": 162, "days": 5, "handling": "计入工序", "activities": ["T12", "T19"],
+     "method": "往年同期日降水量不少于10mm的天数×外窗收口与室外管沟在时段内的作业天数占比，取整；强对流按降雨一并计", "source": "【推断】示例数据，实际项目查当地气象台累年气候统计并附链接"},
+    {"factor": "节假日", "start_day": 117, "end_day": 119, "days": 1, "handling": "计入工序", "activities": ["T05"],
+     "method": "清明放假3天，班组轮休不停工，按1天折减", "source": "【推断】示例数据，实际项目按国务院办公厅当年节假日安排通知（中国政府网）并附链接"},
+    {"factor": "节假日", "start_day": 145, "end_day": 149, "days": 2, "handling": "计入工序", "activities": ["T05"],
+     "method": "劳动节放假5天，班组轮休不停工，按2天折减", "source": "【推断】示例数据，实际项目按国务院办公厅当年节假日安排通知（中国政府网）并附链接"},
+    {"factor": "节假日", "start_day": 184, "end_day": 184, "days": 0, "handling": "计入工序", "activities": ["T06"],
+     "method": "端午放假1天，末端安装班组轮休不停工，不折减", "source": "【推断】示例数据，实际项目按国务院办公厅当年节假日安排通知（中国政府网）并附链接"},
+    {"factor": "降雨", "start_day": 176, "end_day": 210, "days": 4, "handling": "计入工序", "activities": ["T20"],
+     "method": "梅雨期往年同期日降水量不少于10mm的天数×室外场地恢复在时段内的作业天数占比，取整", "source": "【推断】示例数据，实际项目查当地气象台累年气候统计并附链接"},
+    {"factor": "高温", "start_day": 206, "end_day": 210, "days": 0, "handling": "计入工序", "activities": ["T08"],
+     "method": "7月初只有5天在工期内，以室内验收为主，午间避开高温时段，不折减", "source": "【推断】示例数据，实际项目查当地气象台累年气候统计并附链接"}
+  ]
+}

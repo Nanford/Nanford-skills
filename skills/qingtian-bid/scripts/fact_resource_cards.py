@@ -11,8 +11,9 @@ POS: stage-3 card layer on top of project_cards.py. JSON is the source of truth 
      resource card keeps roles, headcounts and certificate categories only, never names or certificate
      numbers (决策 3b-1A), and material quantities come from bill-of-quantities facts (决策 3b-2A).
      Managers, machinery and labour must point to an indexed company file, which keeps the "资料空壳
-     禁写" red line (R8, P0-5) without counting files. Each fact and resource row may carry `cites`, the
-     rule rows (and, for resources, fact rows) it depends on (决策 D9): missing means all, [] means none.
+     禁写" red line (R8, P0-5) without counting files. Each fact row may carry optional `verbatim_terms`
+     (exact tender/spec terms locked for W13 literal verification), and each fact/resource row may carry
+     `cites`, the rule rows (and, for resources, fact rows) it depends on (决策 D9): missing means all, [] means none.
 """
 
 from __future__ import annotations
@@ -43,7 +44,7 @@ RESOURCE_SCHEMA = "qingtian-resource-card/2"
 FACT_CATEGORIES = ("规模与结构", "招标范围", "场地与周边", "工期与节点", "工程量", "技术要求", "其他")
 FACT_BASES = ("招标文件", "工程量清单", "图纸", "用户提供")
 RESOURCE_BASES = ("公司资料", "用户确认")
-FACT_KEYS = {"id", "category", "text", "quantity", "basis", "source", "checked", CITES_KEY}
+FACT_KEYS = {"id", "category", "text", "quantity", "verbatim_terms", "basis", "source", "checked", CITES_KEY}
 PROVENANCE_KEYS = {"id", "basis", "file", "locator", "source", "checked"}
 # 资源卡每节：(中文名, 编号前缀, 允许的内容键, 必填文字键, 人数或台数键)。只收这些键：姓名、证书
 # 编号、电话之类的键名千变万化，白名单比黑名单可靠（决策 3b-1A）
@@ -96,6 +97,10 @@ def check_fact(fact: object, index: int, seen: set[str], rule_keys: set[str] | N
         issues.append(f"{label}：须有事实原文 text 和出处 source（图纸写图号）")
     if fact.get("category") == "工程量" or "quantity" in fact:
         issues += check_quantity(fact.get("quantity"), label)
+    if "verbatim_terms" in fact:
+        vterms = fact.get("verbatim_terms")
+        if not isinstance(vterms, list) or not all(isinstance(t, str) and len(t.strip()) >= 2 for t in vterms):
+            issues.append(f"{label}：verbatim_terms 须为不少于 2 个字的字符串列表")
     if fact.get("checked") is not True:
         issues.append(f"{label}：待核对（对照原文核实后把 checked 改为 true）")
     return issues + cites_issues(fact, label, rule_keys)

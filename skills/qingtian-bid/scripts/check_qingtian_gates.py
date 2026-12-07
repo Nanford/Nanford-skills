@@ -2,16 +2,24 @@
 the user gave for dismissing a hit, and report.
 
 INPUT: <project>/project-state.json; analysis/response-matrix.json, rule-card.json, fact-card.json,
-       resource-card.json and identity-terms.json; output/实施方案/NN-<评审内容原文>.md; review/gate-notes.json;
-       the category knowledge cards the rule card selects (category_cards, for W9); the fact card's site
-       limits (site_limits, for W10).
+       resource-card.json, schedule-plan.json and identity-terms.json; output/实施方案/NN-<评审内容原文>.md;
+       review/gate-notes.json; the category knowledge cards the rule card selects (category_cards, for W9);
+       the fact card's site limits (site_limits, for W10).
 OUTPUT: item_gate_result() for writing_gate.check_item (--check-item / --confirm-item); full_run() for a
         whole-draft pass (check_qingtian_final runs it at stage 7); dismiss() records a user-stated reason in
         review/gate-notes.json; read_notes_file() / write_notes_file() / split_hits(), shared with the stage-7
         notes on the finished DOCX; a CLI that prints the hits (exit 1 while blocking hits remain).
 POS: orchestrator of the step-4 Markdown gates (design v1 §9 第 4a 步) over text_gates, consistency_gates,
-     check_content_quality and category_cards (W9, 第 5 步); W10 (第 6b 步) sits in text_gates. Levels follow gate-catalog.md: B blocks, W only
-     hints until stage 7 (决策 4a-2A); B5 blocks on T-暗标 and hints elsewhere (D3). A blocking hit is fixed
+     check_content_quality, check_reference_similarity (W4 local sample <=15% check) and category_cards
+     (W9, 第 5 步); W10 (第 6b 步)、W11、W12 及 W13（专有原词匹配与错词检查） sit in text_gates; W14 (不利天气与
+     环境因素测算, its body-text measures compared across all drafts) comes with the schedule-plan check in
+     consistency_gates; W15 (图纸和招标资料里的专业没写到)
+     comes from coverage_gates on the whole run; W16 (劳动力计划表结构) comes from consistency_gates on every
+     item and W17 (措施没写责任岗位或验收标准) on the 质量、安全、工期、文明施工 items. Levels follow
+     gate-catalog.md: B blocks, W only
+     hints until stage 7 (决策 4a-2A); B5 blocks on T-暗标 and hints elsewhere (D3), and identity-terms.json is
+     required only on T-暗标 (optional on non-blind tracks, though scanned if present and still validated if malformed).
+     A blocking hit is fixed
      in the draft, except B4, B5, B7 and B13, whose catalog entry says 人工复核: the user may judge such a
      hit a false positive and give a reason (决策 4a-1A; B13 blocks on every track, an amount unrelated to
      the bid price takes a reason).
@@ -33,26 +41,32 @@ from pathlib import Path
 
 from category_cards import project_cards, w9_hits
 from check_content_quality import w6_hits
+from check_reference_similarity import project_sample_w4_hits
 from consistency_gates import (
     b1_hits,
     b4_hits,
+    b4_schedule_plan_hits,
     b9_hits,
     b9_landing_hits,
     b9_manual,
     b10_hits,
     b11_hits,
     w1_hits,
+    w14_hits,
+    w16_hits,
+    w17_hits,
 )
+from coverage_gates import w15_hits
 from project_cards import file_sha256, load_project, now_text
 from response_matrix import item_path, matrix_context, matrix_items, writing_inputs
 from text_gates import (b5_hits, b7_hits, b8_hits, b13_hits, load_identity_terms, w2_hits, w3_hits, w4_hits, w7_hits,
-                        w10_hits)
+                        w10_hits, w11_hits, w12_hits, w13_hits)
 
 NOTES_FILE = "review/gate-notes.json"
 NOTES_SCHEMA = "qingtian-gate-notes/1"
 # 门禁目录里判定方式写了"人工复核"的阻断项：误报可以说明理由放行（决策 4a-1A）
 REVIEWED_BLOCKS = ("B4", "B5", "B7", "B13")
-W4_LIMIT = "W4 只在本机比对规范写法和各项之间的整句，查不到网络文本（R26）"
+W4_LIMIT = "W4 只在本机比对规范写法、各项之间的重复长句及已登记响应样本（连续13字重复率≤15%），查不到网络文本（R26）"
 
 
 def hit_id(gate: str, no: int, match: str) -> str:
@@ -100,14 +114,25 @@ def raw_item_hits(project_dir: Path, inputs: dict, no: int, text: str) -> tuple[
     clauses = [context["mandatory"][ref] for ref in item.get("mandatory") or [] if ref in context["mandatory"]]
     others = other_drafts(project_dir, items, no)
     terms, list_error = identity_terms(project_dir)
-    hits = b5_hits(text, terms, list_error) + b7_hits(text, rule_card, inputs["fact_card"], terms) + b8_hits(text)
-    hits += b4_hits(text, inputs, others) + b9_hits(text, clauses) + b10_hits(text, inputs["resource_card"])
+    require_terms = track_of(inputs) == "T-暗标"
+    hits = b5_hits(text, terms, list_error, require_terms=require_terms) + b7_hits(text, rule_card, inputs["fact_card"], terms) + b8_hits(text)
+    hits += b4_hits(text, inputs, others, project_dir=project_dir) + b9_hits(text, clauses)
+    hits += b10_hits(text, inputs["resource_card"])
     hits += b11_hits(text, no, inputs["matrix"]) + b13_hits(text) + w1_hits(text, item, cited) + w2_hits(text)
     title = str(item.get("title") or "")
-    hits += w3_hits(text) + w4_hits(text, others) + w6_hits(text) + w7_hits(text, title, cited)
+    if any(word in title for word in ("工期", "进度")):
+        hits += b4_schedule_plan_hits(project_dir, rule_card, inputs["fact_card"])
+        hits += w14_hits(project_dir, [text, *others.values()])  # 季节措施可能写在安全、文明施工等别的项里
+    hits += w3_hits(text) + w4_hits(text, others) + project_sample_w4_hits(project_dir, text)
+    hits += w6_hits(text) + w7_hits(text, title, cited)
     # 类别知识卡的必备要点：只提示，矩阵里删掉的不再提示（决策 5-4A，第 6b 步改）
     hits += w9_hits(text, title, project_cards(rule_card)[0], list(item.get("control_points") or []))
     hits += w10_hits(text, inputs["fact_card"])  # 与确认过的现场限制矛盾：只提示（第 6b 步）
+    hits += w11_hits(text)  # 引用已废止或旧版规范编号：只提示
+    hits += w12_hits(text, item_no=no, title=title, inputs=inputs, others=others, project_dir=project_dir)  # 内部代号泄漏或前置悬空引用：只提示
+    hits += w13_hits(text, cited, clauses)  # 专有原词改写偏差或异源/叠词笔误：只提示
+    hits += w16_hits(text)  # 劳动力计划表工种不在首列、没有合计行：只提示（2026-12-07 方案甲）
+    hits += w17_hits(text, title, inputs["resource_card"])  # 措施没写责任岗位或验收标准：只提示（2026-12-07 用户定 A）
     return hits, b9_manual(clauses) + [W4_LIMIT]
 
 
@@ -210,7 +235,15 @@ def full_run(project_dir: Path) -> dict:
     items = matrix_items(inputs)
     texts = {no: (path.read_text(encoding="utf-8") if path.is_file() else "")
              for no, path in ((no, item_path(project_dir, no, str(item.get("title") or ""))) for no, item in items.items())}
-    whole = finalize(b1_hits(project_dir, items, texts) + b9_landing_hits(inputs["rule_card"], items), 0, track_of(inputs))
+    whole = finalize(
+        b1_hits(project_dir, items, texts)
+        + b9_landing_hits(inputs["rule_card"], items)
+        + b4_schedule_plan_hits(project_dir, inputs["rule_card"], inputs["fact_card"])
+        + w14_hits(project_dir, texts.values())
+        + w15_hits(project_dir, texts.values()),
+        0,
+        track_of(inputs),
+    )
     return {"project": str(project_dir), "whole": whole,
             "items": {no: item_gate_result(project_dir, inputs, no) for no in sorted(items) if texts[no].strip()}}
 

@@ -8,20 +8,19 @@ INPUT: fact-card facts [{id, text, ...}] confirmed in stage 3 (the candidates co
 OUTPUT: SITE_OBJECTS; forbidden_objects(facts) → {facility: [fact ids]}; unresolved(sentence, forbidden) →
         the forbidden facilities a sentence names without saying 不设 or how it is solved off site;
         rewrite_point(point, forbidden) for the matrix prefill (决策 6b-S6A).
-POS: shared rule table of the 第 6b 步 fixes S5/S6. 2026-10-30、31 核对的两个真实合肥项目里，补疑、答疑禁止设
-     材料堆场、加工区、办公区、生活区和室外堆放，而类别知识卡的总平面要点照常要求标注这些，草稿也照写。The
-     facilities and their 叫法 are 【推断】 and only cover what those tenders forbade; when a new tender forbids
-     something else, add a row. A fact counts only when a prohibition word comes before the facility in the
-     same clause, so "办公区由发包人提供，严禁吸烟" forbids nothing. A sentence counts as solved when it
-     carries any 不设/场外/租用 word; one sentence that both forbids one facility and plans another is missed,
-     which is the price of a hint that stays quiet on normal wording.
+POS: shared rule table of the 第 6b 步 fixes S5/S6. Real Hefei addenda commonly forbid on-site
+     material yards, processing areas, office/living quarters, outdoor storage, on-site concrete/mortar
+     mixing stations, and night-time high-noise work. The facilities and their 叫法 are 【推断】; when
+     a new tender forbids something else, add a row. A fact counts only when a prohibition word comes
+     before the facility in the same clause, so "办公区由发包人提供，严禁吸烟" forbids nothing. A sentence
+     counts as solved when it carries any 不设/场外/租用/预拌/错峰 word.
 """
 
 from __future__ import annotations
 
 import re
 
-# 现场限制禁止的设施：名称 → 叫法。名称用在改写后的控制点里（"现场不设……"），叫法用来认事实和正文。
+# 现场限制禁止的设施或作业：名称 → 叫法。名称用在改写后的控制点里（"现场不设……"），叫法用来认事实和正文。
 # "加工厂"不算加工区：厂外加工正是场外解决方式；"办公室""宿舍"单说太宽（改造项目本身就有），只认施工临设的叫法
 SITE_OBJECTS: dict[str, tuple[str, ...]] = {
     "材料堆场": ("材料堆场", "堆场", "堆料场", "堆放场", "堆放区"),
@@ -29,11 +28,16 @@ SITE_OBJECTS: dict[str, tuple[str, ...]] = {
     "办公区": ("办公区", "办公用房", "临时办公", "项目部办公"),
     "生活区": ("生活区", "生活用房", "工人宿舍", "职工宿舍", "临时宿舍"),
     "室外堆放点": ("室外堆放", "露天堆放", "室外存放", "露天存放"),
+    "现场拌合站": ("现场拌合", "现场搅拌", "自拌混凝土", "自拌砂浆", "混凝土搅拌站"),
+    "夜间高噪作业": ("夜间施工", "夜间作业", "夜间强噪", "午间施工"),
 }
 # 事实里的禁止词：同一分句里、设施叫法之前出现才算禁止（"现场不具备且不允许设置办公区、生活区"）
 PROHIBIT = re.compile(r"严禁|禁止|不允许|不具备|不得|不准|不能|无法")
 # 正文或控制点里说明了怎么处理的词：同一句里有这些词，提到设施也不算矛盾
-RESOLVED = re.compile(r"不设|不另设|不搭设|不在|不堆放|不存放|严禁|禁止|不允许|不具备|不得|无法|场外|租用|租赁|外租")
+RESOLVED = re.compile(
+    r"不设|不另设|不搭设|不在|不堆放|不存放|严禁|禁止|不允许|不具备|不得|无法|场外|租用|租赁|外租|"
+    r"商品混凝土|预拌|厂外拌合|不安排夜间|错峰|夜间施工许可|仅白天|日间|不进行夜间|不自拌"
+)
 CLAUSE_SPLIT = re.compile(r"[，,；;。！？!?\n]")
 
 

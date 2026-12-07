@@ -19,13 +19,14 @@ from __future__ import annotations
 
 from xml.etree import ElementTree
 
-from docx_font_profiles import LINE_RULES, latin_font_for
+from docx_font_profiles import LINE_RULES, graphic_text_format, latin_font_for
 
 W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 WP = "{http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing}"
 NS = {"w": W[1:-1]}
 HEADING_TIERS = {"Heading1": 1, "Heading2": 2, "Heading3": 3, "Heading4": 3, "Heading5": 3}
 SPECIAL_ROLES = (*HEADING_TIERS, "BidCoverTitle", "BidCoverInfo", "BidNavigationTitle", "BidSubheading")
+GRAPHIC_ROLES = ("BidFigureCaption", "BidTableText")
 WORD_LINE_RULES = {"multiple": "auto", "exact": "exact", "at_least": "atLeast"}
 STYLE_NAME_ROLES = {
     "normal": "Normal",
@@ -34,6 +35,8 @@ STYLE_NAME_ROLES = {
     "bid cover info": "BidCoverInfo",
     "bid navigation title": "BidNavigationTitle",
     "bid subheading": "BidSubheading",
+    "bid figure caption": "BidFigureCaption",
+    "bid table text": "BidTableText",
 }
 EMU_PER_POINT = 12700
 
@@ -192,7 +195,7 @@ def paragraph_context(paragraph, styles, roles, default_id):
     chain = style_chain(styles, style_id)
     chain_roles = [roles.get(xml_value(s, "styleId"), xml_value(s, "styleId")) for s in chain]
     default_role = "TOC" if any(str(role).startswith("TOC") for role in chain_roles) else "Normal"
-    role = next((role for role in reversed(chain_roles) if role in SPECIAL_ROLES), default_role)
+    role = next((role for role in reversed(chain_roles) if role in (*SPECIAL_ROLES, *GRAPHIC_ROLES)), default_role)
     heading = role in SPECIAL_ROLES and role != "BidCoverInfo"
     return p_pr, chain, role, heading
 
@@ -210,6 +213,7 @@ def check_effective_format(root, styles_root, config, issues, part_name):
     default_p = styles_root.find("w:docDefaults/w:pPrDefault/w:pPr", NS)
     default_r = styles_root.find("w:docDefaults/w:rPrDefault/w:rPr", NS)
     direct_body = set(root.findall("w:body/w:p", NS))
+    table_paragraphs = {p for cell in root.iter(W + "tc") for p in cell.findall(W + "p")}
     for paragraph in root.iter(W + "p"):
         text = visible_text(paragraph).strip()
         if not text:
@@ -220,8 +224,15 @@ def check_effective_format(root, styles_root, config, issues, part_name):
         is_body = (paragraph in direct_body and role == "Normal"
                    and not text.startswith(("【", "（此处附"))
                    and p_props.get("jc", {}).get("val") != "center")
-        check_paragraph_properties(p_props, config, issues, target, heading, is_body)
-        spec = part_role_spec(role, config, part_name)
+        local_config = config
+        if part_name == "word/document.xml":
+            # 组图图题也位于单元格内，应由图表题样式优先确定格式。
+            if role == "BidFigureCaption":
+                local_config = {**config, **graphic_text_format(config, "caption")}
+            elif role in {"Normal", "BidTableText"} and paragraph in table_paragraphs:
+                local_config = {**config, **graphic_text_format(config, "table")}
+        check_paragraph_properties(p_props, local_config, issues, target, heading, is_body)
+        spec = part_role_spec(role, local_config, part_name)
         for run in paragraph.findall(".//w:r", NS):
             if not visible_text(run).strip():
                 continue
@@ -230,7 +241,7 @@ def check_effective_format(root, styles_root, config, issues, part_name):
             char_chain = style_chain(styles, char_id)
             r_props = merged_properties([default_r, *(s.find(W + "rPr") for s in chain),
                                          *(s.find(W + "rPr") for s in char_chain), r_pr])
-            check_run_properties(r_props, spec, config, issues, target)
+            check_run_properties(r_props, spec, local_config, issues, target)
 
 
 def check_inline_images(root: ElementTree.Element, styles_root: ElementTree.Element, issues: list[dict],

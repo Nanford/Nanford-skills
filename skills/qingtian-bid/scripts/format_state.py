@@ -33,8 +33,10 @@ from pathlib import Path
 
 from docx_font_profiles import (
     FIELD_LABELS,
+    GRAPHIC_FIELDS,
     describe_value,
     file_sha256,
+    format_field_value,
     normalize_document_format,
     parse_field_value,
     resolve_field_name,
@@ -112,10 +114,17 @@ def current_tender(state: dict) -> dict | None:
 
 
 def with_blind_mode_defaults(settings: dict) -> dict:
-    """决策 2A：暗标不设页码。用户只说开暗标时，页码随之关闭，不让用户再改一次。"""
-    if settings.get("blind_mode") is True and "require_page_numbers" not in settings:
-        return {**settings, "require_page_numbers": False}
-    return settings
+    """决策 2A 及暗标单黑色规则：暗标不设页码、默认单黑色框线并关闭彩色标题条底纹。"""
+    if settings.get("blind_mode") is not True:
+        return settings
+    updates = {}
+    if "require_page_numbers" not in settings:
+        updates["require_page_numbers"] = False
+    if "frame_color" not in settings:
+        updates["frame_color"] = "000000"
+    if "title_bar_fill" not in settings:
+        updates["title_bar_fill"] = None
+    return {**settings, **updates} if updates else settings
 
 
 def _parse_requirement_value(field: str, raw: object) -> object:
@@ -212,26 +221,39 @@ def _tender_overlay(selection: dict, tender: dict) -> tuple[dict, dict, list[dic
     deviations = tender.get("deviations", {})
     by_field = {item["field"]: item for item in tender["requirements"]}
     for field, item in by_field.items():
+        selected = format_field_value(selection, field)
         if field in deviations:
             if item["kind"] != "建议":
                 raise ValueError(f"{FIELD_LABELS[field]}是招标文件的“要求”，不得偏离")
-            values[field] = selection[field]
+            # 保留“随正文”的继承关系，后续补遗修改正文时继续跟随。
+            values[field] = selection.get(field)
             sources[field] = f"偏离招标文件建议（{item['source']}）：{deviations[field]}{_penalty_note(tender)}"
             outcome = "偏离（用户同意）"
         else:
             values[field] = item["value"]
             sources[field] = f"招标文件{item['kind']}：{item['source']}"
-            outcome = "一致" if selection[field] == item["value"] else "按招标文件覆盖"
-        rows.append({"field": field, "selected": selection[field], "tender": item["value"],
+            outcome = "一致" if selected == item["value"] else "按招标文件覆盖"
+        rows.append({"field": field, "selected": selected, "tender": item["value"],
                      "kind": item["kind"], "source": item["source"], "outcome": outcome})
     blind = values.get("blind_mode", selection["blind_mode"])
-    if blind and selection["require_page_numbers"] and "require_page_numbers" not in by_field:
-        # 暗标轨道一律不设页眉页脚页码（决策 2A）；招标文件明确要求页码的，交给 normalize 报冲突。
+    if blind:
         reason = sources.get("blind_mode", selection["sources"]["blind_mode"])
-        values["require_page_numbers"] = False
-        sources["require_page_numbers"] = f"暗标不设页码（决策 2A；暗标依据：{reason}）"
-        rows.append({"field": "require_page_numbers", "selected": True, "tender": None,
-                     "kind": "随暗标", "source": reason, "outcome": "随暗标关闭"})
+        if selection["require_page_numbers"] and "require_page_numbers" not in by_field:
+            # 暗标轨道一律不设页眉页脚页码（决策 2A）；招标文件明确要求页码的，交给 normalize 报冲突。
+            values["require_page_numbers"] = False
+            sources["require_page_numbers"] = f"暗标不设页码（决策 2A；暗标依据：{reason}）"
+            rows.append({"field": "require_page_numbers", "selected": True, "tender": None,
+                         "kind": "随暗标", "source": reason, "outcome": "随暗标关闭"})
+        if selection["frame_color"] != "000000" and "frame_color" not in by_field:
+            values["frame_color"] = "000000"
+            sources["frame_color"] = f"暗标单黑色要求（暗标依据：{reason}）"
+            rows.append({"field": "frame_color", "selected": selection["frame_color"], "tender": None,
+                         "kind": "随暗标", "source": reason, "outcome": "随暗标转为黑色"})
+        if selection["title_bar_fill"] is not None and "title_bar_fill" not in by_field:
+            values["title_bar_fill"] = None
+            sources["title_bar_fill"] = f"暗标不设彩色底纹（暗标依据：{reason}）"
+            rows.append({"field": "title_bar_fill", "selected": selection["title_bar_fill"], "tender": None,
+                         "kind": "随暗标", "source": reason, "outcome": "随暗标关闭"})
     return values, sources, rows
 
 
@@ -250,11 +272,13 @@ def compose_format(selection: dict, tender: dict | None) -> tuple[dict, list[dic
             "需要时把招标文件规定的字段按其取值一并写入（如 行距方式=固定值 与 行距值=28 同时设）"
         ) from exc
     for row in rows:
-        row["final"] = candidate[row["field"]]
+        row["final"] = format_field_value(candidate, row["field"])
     return candidate, rows
 
 
 def _describe(field: str, value: object, record: dict) -> str:
+    if value is None and field in GRAPHIC_FIELDS:
+        return "随正文"
     if value is None and field not in {"latin_font", "title_bar_fill"}:
         return "—"
     return describe_value(field, {**record, field: value})

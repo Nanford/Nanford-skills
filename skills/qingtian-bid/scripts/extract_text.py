@@ -4,7 +4,8 @@
 - 项目模式（--project）按 project-state.json 的 sources 登记清单整批提取，报告覆盖全部登记文件，
   阶段 1 能核对"每个招标文件和补遗都提取过"；
 - 读取 xlsx 工程量清单（只用标准库解析 OOXML，不加依赖）；
-- 老式 .xls（合肥的清单、限价普遍是这种，2026-10-30 两个真实项目都是）在临时副本上用 Excel / WPS 表格
+- 原生读取安徽 2018 清单标准 XML（.18zhzb，标准库解析，天然不含综合单价/合价，同时提取智慧工地等级与全部单位工程清单）；
+- 老式 .xls（合肥的清单、限价普遍是这种）优先尝试本机 xlrd 纯 Python 直读，未装或读不了时在临时副本上用 Excel / WPS 表格
   另存为 .xlsx（其次 LibreOffice）再按 xlsx 提取，用户的文件不动；都转不了才判失败，请用户另存；
 - 老式 .doc、.xls 两路都转不了时，失败原因附上 Office 那一路的报错，不再吞掉；
 - 路径超过 Windows 260 字符上限导致读写失败时，报告写明是路径太长和怎么缩短，不只给 Errno 2；
@@ -19,7 +20,7 @@ INPUT: tender files in PDF, DOCX, DOC, XLSX, XLS, TXT, MD or CSV format, drawing
        mode the sources list of <project>/project-state.json (path + kind: tender / drawing / sample);
        office_bridge (Word / WPS for .doc, Excel / WPS 表格 for .xls) when installed; dwg_text (ODA File
        Converter and ezdxf) for DWG / DXF.
-OUTPUT: extracted TXT files plus extraction-report.md/json in the parent of the output directory
+OUTPUT: drawing-review.json / 图纸核读清单.md for registered drawings; extracted TXT files plus extraction-report.md/json in the parent of the output directory
         (项目模式为 analysis/). Report marks needs_ocr / failed so stage 1 can hard-stop (R9).
 POS: Stage 1 extraction helper for qingtian-bid. Everything stays on the local disk (R26).
 """
@@ -41,6 +42,7 @@ import zipfile
 from pathlib import Path
 from xml.etree import ElementTree
 
+import drawing_review
 import dwg_text
 import office_bridge
 
@@ -50,6 +52,9 @@ SOURCE_KINDS = ("tender", "drawing", "sample")
 PASSING_STATUSES = {"ok", "drawing"}
 # 低于此字数（去空白）视为提取不可靠，可能是扫描件或加密 PDF
 MIN_USABLE_CHARS = 200
+# 单页官方简表（如 1 行可调整价差人工主材表、扬尘费用表）有效字数常在 60～180 字，不是扫描件
+MIN_SHORT_TABLE_CHARS = 50
+SHORT_TABLE_NAME = re.compile(r"可调整价差|人工和主要材料一览表|主材一览表|扬尘污染防治|扬尘防治|实名制管理费用|图纸目录")
 # 多页 PDF 平均每页有效字数过低 → needs_ocr
 MIN_AVG_CHARS_PER_PAGE = 40
 XLSX_NS = {"s": "http://schemas.openxmlformats.org/spreadsheetml/2006/main"}
@@ -233,8 +238,89 @@ def extract_doc_with_office_or_soffice(path: Path) -> str:
             ) from error
 
 
+def extract_18zhzb(path: Path) -> str:
+    """安徽 2018 清单标准 XML（.18zhzb）：按单位工程输出制表符清单行，不读取单价与合价（守 B13）。"""
+    raw = read_plain_text(path).lstrip("\ufeff")
+    root = ElementTree.fromstring(raw)
+    blocks = []
+    meta_rows = []
+    xmmc = (root.get("Xmmc") or "").strip()
+    if xmmc:
+        meta_rows.append(f"工程名称：{xmmc}")
+    zhgddj = (root.get("Zhgddj") or "").strip()
+    if zhgddj:
+        meta_rows.append(f"智慧工地等级：{zhgddj}")
+    jsfs = (root.get("Jsfs") or "").strip()
+    if jsfs:
+        meta_rows.append(f"计税方式：{jsfs}")
+    if meta_rows:
+        blocks.append("--- 工作表：清单概况 ---\n" + "\n".join(meta_rows))
+
+    unit_index = 0
+    for dw in root.iter("Dwgcxx"):
+        unit_index += 1
+        unit_name = (dw.get("Dwgcmc") or f"单位工程{unit_index}").strip()
+        rows = ["序号\t项目编码\t项目名称\t项目特征描述\t计量单位\t工程量"]
+        qdxm = dw.find("Qdxm")
+        if qdxm is not None:
+            for elem in qdxm.iter():
+                if elem.tag == "QdBt":
+                    bt_bm = (elem.get("Bm") or "").strip()
+                    bt_mc = (elem.get("Mc") or "").strip()
+                    if bt_mc:
+                        rows.append(f"{bt_bm}\t{bt_mc}")
+                elif elem.tag == "Qdmx":
+                    xh = (elem.get("Xh") or "").strip()
+                    qdbm = (elem.get("Qdbm") or "").strip()
+                    mc = CELL_BREAKS.sub(" ", (elem.get("Mc") or "").strip())
+                    xmtz = CELL_BREAKS.sub(" ", (elem.get("Xmtz") or "").strip())
+                    dw_unit = (elem.get("Dw") or "").strip()
+                    sl = (elem.get("Sl") or "").strip()
+                    if qdbm or mc:
+                        rows.append("\t".join((xh, qdbm, mc, xmtz, dw_unit, sl)))
+        if len(rows) > 1:
+            blocks.append(f"--- 工作表：{unit_name} ---\n" + "\n".join(rows))
+    return "\n\n".join(blocks)
+
+
+def _format_xls_cell(value: object) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, float) and value.is_integer():
+        return str(int(value))
+    return CELL_BREAKS.sub(" ", str(value).strip())
+
+
+def extract_xls_with_xlrd(path: Path) -> str | None:
+    """本机装了 xlrd 时直接纯 Python 读 .xls（多工作表大型清单更快且不依赖 COM）；读不了返回 None 交回 Office 链路。"""
+    try:
+        xlrd = importlib.import_module("xlrd")
+    except ImportError:
+        return None
+    try:
+        book = xlrd.open_workbook(str(path), on_demand=True)
+    except Exception:
+        return None
+    try:
+        blocks = []
+        for sheet_name in book.sheet_names():
+            sheet = book.sheet_by_name(sheet_name)
+            rows = []
+            for row_idx in range(sheet.nrows):
+                cells = [_format_xls_cell(sheet.cell_value(row_idx, col_idx)) for col_idx in range(sheet.ncols)]
+                if any(cells):
+                    rows.append("\t".join(cells))
+            blocks.append(f"--- 工作表：{sheet_name} ---\n" + "\n".join(rows))
+        return "\n\n".join(blocks)
+    finally:
+        book.release_resources()
+
+
 def extract_xls_with_office_or_soffice(path: Path) -> str:
-    """老式 .xls：先另存为 .xlsx（Excel / WPS 表格，其次 LibreOffice），再按 xlsx 提取。"""
+    """老式 .xls：优先 xlrd 直读，其次另存为 .xlsx（Excel / WPS 表格，其次 LibreOffice）再按 xlsx 提取。"""
+    fast_text = extract_xls_with_xlrd(path)
+    if fast_text is not None and count_effective_chars(fast_text) > 0:
+        return fast_text
     office_error: Exception | None = None
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as temp_dir:
         converted = Path(temp_dir) / "source.xlsx"
@@ -267,9 +353,9 @@ def shutil_which(command: str) -> str | None:
     return shutil.which(command)
 
 
-def thin_text_status(text: str, label: str) -> tuple[str, str, str | None]:
-    if count_effective_chars(text) < MIN_USABLE_CHARS:
-        return text, "needs_ocr", f"{label} 有效字数不足 {MIN_USABLE_CHARS}，请核对文件是否完整。"
+def thin_text_status(text: str, label: str, *, min_chars: int = MIN_USABLE_CHARS) -> tuple[str, str, str | None]:
+    if count_effective_chars(text) < min_chars:
+        return text, "needs_ocr", f"{label} 有效字数不足 {min_chars}，请核对文件是否完整。"
     return text, "ok", None
 
 
@@ -280,18 +366,21 @@ class UnsupportedFileTypeError(RuntimeError):
 def extract_one(path: Path) -> tuple[str, str, str | None]:
     """返回 (text, status, reason)。status: ok | needs_ocr | failed。"""
     suffix = path.suffix.lower()
+    floor = MIN_SHORT_TABLE_CHARS if SHORT_TABLE_NAME.search(path.name) else MIN_USABLE_CHARS
     if suffix in SUPPORTED_TEXT_EXTENSIONS:
-        return thin_text_status(read_plain_text(path), "文本")
+        return thin_text_status(read_plain_text(path), "文本", min_chars=floor)
     if suffix == ".docx":
-        return thin_text_status(html.unescape(extract_docx(path)), "DOCX")
+        return thin_text_status(html.unescape(extract_docx(path)), "DOCX", min_chars=floor)
     if suffix == ".xlsx":
-        return thin_text_status(extract_xlsx(path), "XLSX")
+        return thin_text_status(extract_xlsx(path), "XLSX", min_chars=floor)
     if suffix == ".pdf":
         return extract_pdf(path)
     if suffix == ".doc":
-        return thin_text_status(extract_doc_with_office_or_soffice(path), "DOC 转换后")
+        return thin_text_status(extract_doc_with_office_or_soffice(path), "DOC 转换后", min_chars=floor)
     if suffix == ".xls":
-        return thin_text_status(extract_xls_with_office_or_soffice(path), "XLS 转换后")
+        return thin_text_status(extract_xls_with_office_or_soffice(path), "XLS 转换后", min_chars=floor)
+    if suffix == ".18zhzb":
+        return thin_text_status(extract_18zhzb(path), "18ZHZB 清单", min_chars=MIN_SHORT_TABLE_CHARS)
     if suffix in dwg_text.DRAWING_SUFFIXES:
         try:
             return thin_text_status(dwg_text.read_drawing_text(path), "图纸文字")
@@ -310,10 +399,17 @@ def file_sha256(path: Path) -> str:
 
 
 def output_name(path: Path, used: set[str]) -> str:
-    """同名不同扩展名的文件（招标文件.pdf 与 招标文件.docx）不能互相覆盖。"""
+    """同名不同扩展名或不同子目录的同名文件（如两个子目录下的 工程量清单.xls）不能互相覆盖。"""
     name = f"{path.stem}.txt"
     if name in used:
-        name = f"{path.stem}-{path.suffix.lstrip('.').lower()}.txt"
+        suffix = path.suffix.lstrip(".").lower()
+        name = f"{path.stem}-{suffix}.txt" if suffix else f"{path.stem}-dup.txt"
+    if name in used:
+        base = name[:-4]
+        index = 2
+        while f"{base}-{index}.txt" in used:
+            index += 1
+        name = f"{base}-{index}.txt"
     used.add(name)
     return name
 
@@ -326,11 +422,25 @@ def extract_by_kind(path: Path, kind: str) -> tuple[str, str, str | None]:
         if kind != "drawing":
             raise
         # 原因留着：DWG 读不了时要告诉用户缺什么工具、怎么补
-        return "", "drawing", f"图纸，{exc}；图上的事实按图号人工读取（不触发 R9 硬停）"
+        return unreadable_drawing(exc)
 
 
-def extract_entry(path: Path, kind: str, target: Path) -> dict:
-    text, status, reason = extract_by_kind(path, kind)
+def unreadable_drawing(exc: Exception) -> tuple[str, str, str]:
+    return "", "drawing", f"图纸，{exc}；图上的事实按图号人工读取（不触发 R9 硬停）"
+
+
+def extract_entry(path: Path, kind: str, target: Path, *,
+                  drawings: list[tuple[dict, str, list[dict] | None]] | None = None) -> dict:
+    cad_layouts = None
+    if drawings is not None and kind == "drawing" and path.suffix.lower() in dwg_text.DRAWING_SUFFIXES:
+        cad_layouts = []
+        try:
+            cad_text, cad_layouts = dwg_text.read_drawing(path, with_layouts=True)
+            text, status, reason = thin_text_status(cad_text, "图纸文字")
+        except dwg_text.DrawingUnreadable as exc:
+            text, status, reason = unreadable_drawing(exc)
+    else:
+        text, status, reason = extract_by_kind(path, kind)
     if kind == "drawing" and status == "needs_ocr":
         # 决策 2A：只有用户声明过的图纸放宽，图上的事实按图号人工读取并在事实卡里写图号
         status, reason = "drawing", "图纸，提取不到足够文字，按图号人工读取（不触发 R9 硬停）"
@@ -346,6 +456,10 @@ def extract_entry(path: Path, kind: str, target: Path) -> dict:
     }
     if reason:
         entry["reason"] = reason
+    if drawings is not None and kind == "drawing":
+        if cad_layouts is not None:
+            entry["has_layout_review"] = True
+        drawings.append((entry, text, cad_layouts))
     return entry
 
 
@@ -366,14 +480,19 @@ def extract_files(paths: list[Path], output_dir: Path, kinds: dict[Path, str] | 
     kinds = kinds or {}
     used: set[str] = set()
     report = []
+    drawings: list[tuple[dict, str, list[dict] | None]] = []
     for path in [item.expanduser().resolve() for item in paths]:
         kind = kinds.get(path, "tender")
         target = output_dir / output_name(path, used)
         try:
-            report.append(extract_entry(path, kind, target))
+            report.append(extract_entry(path, kind, target, drawings=drawings))
         except Exception as exc:
-            report.append({"file": str(path), "kind": kind, "status": "failed",
-                           "reason": failure_reason(exc, [path, target])})
+            entry = {"file": str(path), "kind": kind, "status": "failed",
+                     "reason": failure_reason(exc, [path, target])}
+            report.append(entry)
+            if kind == "drawing":
+                drawings.append((entry, "", None))
+    drawing_review.write_review(output_dir.parent, drawings)
     write_report(report, output_dir)
     return report
 
@@ -403,6 +522,8 @@ def write_report(report: list[dict], output_dir: Path) -> None:
         chars = item.get("effective_chars", "")
         kind = kind_labels.get(item.get("kind", "tender"), item.get("kind", ""))
         lines.append(f"| `{item['file']}` | {kind} | {item['status']} | {chars} | {detail} |")
+    if any(item["kind"] == "drawing" for item in report):
+        lines.extend(["", f"图号、参数与现场制约条件见 [{drawing_review.REVIEW_MD}]({drawing_review.REVIEW_MD})。"])
     if not gate_ok:
         lines.extend([
             "",

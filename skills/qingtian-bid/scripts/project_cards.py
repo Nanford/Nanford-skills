@@ -116,6 +116,7 @@ SCOPE_ROUTES = {BUSINESS_SCOPE: SUBMISSION_SCOPE, PRICE_SCOPE: SUBMISSION_SCOPE}
 PRELIMINARY_FILES = ("商务", "技术", "报价")
 TECH_FILE = "技术"
 PAGE_LIMIT_KINDS = ("要求", "建议")
+PAGE_LIMIT_SCOPES = ("含封面和目录", "不含封面和目录", "未写明")
 # (字段, 中文名, 必填规则)。required：不能写"招标文件未规定"；scored：T-合格（动态合理价格法，
 # 技术文件不打分）以外必填；optional：招标文件没写时可写"招标文件未规定"。
 RULE_FIELDS = (
@@ -427,6 +428,9 @@ def check_page_limit(entry: dict) -> list[str]:
         issues.append("篇幅上限应为正整数页数")
     if entry.get("kind") not in PAGE_LIMIT_KINDS:
         issues.append("篇幅上限须标明招标文件写的是“要求”还是“建议”（kind）")
+    scope = entry.get("scope")
+    if scope is not None and scope not in PAGE_LIMIT_SCOPES:
+        issues.append(f"篇幅上限计页口径 scope 只能是 {'、'.join(PAGE_LIMIT_SCOPES)}")
     return issues
 
 
@@ -544,7 +548,12 @@ def text_rows(card: dict, names: tuple[str, ...]) -> list[str]:
         entry = card[name]
         value = entry.get("value")
         if name == "page_limit" and value:
-            value = f"{value} 页（招标文件写的是“{entry.get('kind') or '?'}”）"
+            scope = entry.get("scope")
+            if scope == "不含封面和目录":
+                scope_note = f"，口径：{scope}；常规封面 1 页 + 目录 1 页，总体不超过 {value + 2} 页"
+            else:
+                scope_note = f"，口径：{scope}" if scope else ""
+            value = f"{value} 页（招标文件写的是“{entry.get('kind') or '?'}”{scope_note}）"
         if name == "track" and value:
             value = f"{value}{'；' + entry['handoff'] if entry.get('handoff') else ''}"
         if name == CATEGORY_FIELD:

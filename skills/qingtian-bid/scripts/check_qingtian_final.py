@@ -2,14 +2,18 @@
 
 INPUT: <project>/project-state.json; output/施工组织设计.docx; the drafts, cards and identity-terms.json that
        check_qingtian_gates reads; review/page-count.json (report_page_numbers); review/final-gate-notes.json;
-       review/rehearsal/final.json (rehearsal: shown as one line, never counted); build-report image hashes.
+       review/rehearsal/final.json (rehearsal: shown as one line, never counted); build-report image hashes and
+       body text (docx_body_text).
 OUTPUT: final_run() → {docx_sha256, blocking, warnings, noted, b12, page_count, format, manual, rehearsal, ...};
         review/gate-report.json and review/gate-report.md (gate, id, level and place only); dismiss_final()
         records a user-stated reason for a hit on the finished DOCX, locked to its sha256; b12_rows() and
         b12_status() for final_gate; a CLI (exit 1 while blocking hits remain).
 POS: orchestrator of stage 7 (design v1 §9 第 4b-2 步，选项 A), next to check_qingtian_gates (drafts only). One run
      gathers: the whole-draft gates (check_qingtian_gates.full_run, each note locked to its draft); B3 (the --final
-     format check on the current file, so Word save → property clean → check can only happen in that order); B1 on
+     format check on the current file, so Word save → property clean → check can only happen in that order; the
+     embedded pictures and the body text against the build report, so text edited in Word or WPS after the build
+     blocks: the gates read the drafts, and a real project's finished file was edited in 46 paragraphs after the
+     build); B1 on
      the finished file's 一级标题 (catches headings edited, dropped or moved in Word; the builder gives the cover
      and TOC title their own styles, so only item headings are Heading 1); B2/W5 (a stored count of the same
      sha256 is reused, so a manual or PDF count is never overwritten by another failing automatic count); B6, B5
@@ -40,7 +44,8 @@ from check_qingtian_gates import finalize, full_run, hit_id, read_notes_file, sp
 from docx_effective_format import W
 from project_cards import FINISHED_DOCX, file_sha256, load_json, load_project, now_text
 from rehearsal import FINAL_TARGET, rehearsal_line
-from report_page_numbers import count_automatic, load_page_count, page_gate, page_limit, project_items, record_gate
+from report_page_numbers import (STANDARD_FRONT_PAGES, count_automatic, front_and_body_pages, load_page_count,
+                                 page_gate, page_limit, project_items, record_gate)
 from response_matrix import item_heading, matrix_items, writing_inputs
 from rule_card_rows import content_digest, row_content
 from scan_docx_hygiene import is_heading1, load_parts, project_scan, style_context
@@ -59,8 +64,11 @@ GATE_TITLES = {
     "B1": "评审内容全覆盖", "B2": "篇幅上限", "B3": "格式", "B4": "数值一致", "B5": "身份泄露", "B6": "文档清洁",
     "B7": "残留", "B8": "条款号与过程用语", "B9": "★与实质性要求落点", "B10": "资源卡对得上", "B11": "实施进度组织覆盖",
     "B12": "初步评审对照", "B13": "报价内容", "W1": "项目事实偏少", "W2": "缺量化指标", "W3": "套话", "W4": "疑似抄录",
-    "W5": "页数偏离预算", "W6": "碎片与表格化", "W7": "第一段没直接回答", "W8": "评审端可能没有的字体",
-    "W9": "类别知识卡要点没写到", "W10": "与现场限制矛盾",
+    "W5": "页数偏离预算", "W6": "碎片、表格化与机械重复", "W7": "第一段没直接回答", "W8": "评审端可能没有的字体",
+    "W9": "类别知识卡要点没写到", "W10": "与现场限制矛盾", "W11": "引用已废止或旧版规范",
+    "W12": "内部代号泄漏或前置悬空引用", "W13": "专有原词改写偏差或异源错别字",
+    "W14": "不利天气与环境因素测算", "W15": "图纸和招标资料里的专业没写到", "W16": "劳动力计划表结构",
+    "W17": "措施没写责任岗位或验收标准",
 }
 Counter = Callable[[Path, str], dict]
 
@@ -148,6 +156,19 @@ def visual_build_hits(docx: Path) -> list[dict]:
     return [hit("B3", f"visual|{message}", message, fixed=True) for message in issues]
 
 
+def body_text_hits(docx: Path) -> list[dict]:
+    """成品正文与出稿时记下的逐段文字比对：出稿后在 Word、WPS 里改过字，门禁查的中间稿就不是这份成品了。"""
+    from docx_body_text import body_text_issues
+    report_path = docx.with_suffix(".build-report.json")
+    if not report_path.is_file():
+        return []
+    try:
+        issues = body_text_issues(load_json(report_path, "构建报告"), docx)
+    except (OSError, ValueError, TypeError):
+        return []  # 构建报告读不了，visual_build_hits 已经报了
+    return [hit("B3", "body|text", message, fixed=True) for message in issues]
+
+
 def finished_hits(project_dir: Path, docx: Path, inputs: dict, *, prefer: str = "auto", counter: Counter | None = None,
                   write_files: bool = False) -> tuple[list[dict], dict]:
     """成品上的全部命中（已补编号和级别，第 0 项＝整份）和计页、格式校验的摘要。"""
@@ -155,7 +176,7 @@ def finished_hits(project_dir: Path, docx: Path, inputs: dict, *, prefer: str = 
     pages = page_result(project_dir, docx, inputs["rule_card"], prefer, counter)
     raw = format_hits + b1_final_hits(finished_headings(docx), matrix_items(inputs)) + pages["hits"]
     raw += project_scan(project_dir, docx)["hits"] + backup_hits(docx)
-    raw += visual_build_hits(docx)
+    raw += visual_build_hits(docx) + body_text_hits(docx)
     hits = [{**entry, "place": FINISHED_PLACE} for entry in finalize(raw, 0, track_of(inputs))]
     return hits, {"format": format_summary, "page_count": pages["record"], "page_notes": pages["notes"]}
 
@@ -305,7 +326,12 @@ def report_entry(entry: dict) -> dict:
 def page_summary(record: dict | None) -> dict | None:
     if record is None:
         return None
-    return {key: record.get(key) for key in ("method", "total_pages", "page_limit", "precision", "counted_at")}
+    summary = {key: record.get(key) for key in ("method", "total_pages", "page_limit", "precision", "counted_at")}
+    front, body = front_and_body_pages(record)
+    if body is not None:
+        summary["front_pages"] = front
+        summary["body_pages"] = body
+    return summary
 
 
 def summary_of(result: dict) -> dict:
@@ -368,8 +394,24 @@ def page_text(record: dict | None) -> str:
     if record is None:
         return "计页：还没计页"
     limit = record.get("page_limit")
-    pages = f"计页：{record['total_pages']} 页（{record.get('method')}）" if record.get("total_pages") else "计页：没能计页"
-    return pages + (f"，篇幅上限 {limit['value']} 页（{limit['kind']}）" if limit else "，招标文件没有规定篇幅上限")
+    scope = (limit or {}).get("scope")
+    front = record.get("front_pages")
+    body = record.get("body_pages")
+    if body is None and record.get("items"):
+        front, body = front_and_body_pages(record)
+    if not record.get("total_pages"):
+        pages = "计页：没能计页"
+    elif scope == "不含封面和目录" and body is not None and front is not None:
+        pages = f"计页：正文 {body} 页 / 整份 {record['total_pages']} 页（{record.get('method')}，封面与目录 {front} 页）"
+    else:
+        pages = f"计页：{record['total_pages']} 页（{record.get('method')}）"
+    if not limit:
+        return pages + "，招标文件没有规定篇幅上限"
+    if scope == "不含封面和目录":
+        return (pages + f"，篇幅上限 {limit['value']} 页（{limit['kind']}，不含封面和目录；"
+                f"常规总体不超过 {limit['value'] + STANDARD_FRONT_PAGES} 页）")
+    scope_note = f"，{scope}" if scope == "含封面和目录" else ""
+    return pages + f"，篇幅上限 {limit['value']} 页（{limit['kind']}{scope_note}）"
 
 
 def result_text(result: dict) -> tuple[str, int]:

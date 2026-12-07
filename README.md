@@ -207,9 +207,11 @@
 
 ### qingtian-bid
 
-面向青天大模型评审的施工组织设计 Skill，当前版本为 **2.2**。招标文件未限页时按工程内容展开，不套固定页数；正文可就近插图，施工动作配写实示意，过程管控配可编辑流程图，不固定每节图数。新项目可使用 F6 参考框式版式，招标要求和已确认格式优先。
+面向青天大模型评审的施工组织设计 Skill，当前版本为 **2.13**。按评审内容逐项写出可溯源、可量化、可复核的施组，逐项自查和成品阶段跑格式与内容门禁：跨章数字与工期、劳动力表自洽，季节措施写到月份和启动阈值，措施写到责任岗位和验收标准，图纸上的专业有没有写到，出稿后在 Word、WPS 里改过的字等；最后出提交前清单，阶段 7 之后可选模拟自评。招标文件未限页时按工程内容展开，不套固定页数；招标要求和已确认格式优先。
 
 [Skill 入口](skills/qingtian-bid/SKILL.md) · [单独安装与更新](skills/qingtian-bid/references/installation.md) · [版本记录](skills/qingtian-bid/CHANGELOG.md)
+
+**授权**：qingtian-bid 不适用本仓库的 MIT 协议，按目录内的 [LICENSE](skills/qingtian-bid/LICENSE) 执行（非商业授权，保留全部权利）：允许个人非商业学习、研究与技术交流；出售、收费分发、商业代写、付费课程或集成进商业产品，须事先取得作者书面授权。
 
 ### 🎞️ 16. AI 实战短视频生产工作流（VideoCut）
 > **定位**：把选题、公众号文章或录屏做成抖音 / 视频号竖屏成片的 12 个 Skill，由总入口 `video-workflow` 按阶段调度
@@ -379,6 +381,8 @@ python "$env:USERPROFILE\.codex\skills\video-workflow\scripts\init_workspace.py"
 ## 📄 License
 
 本项目采用 [MIT License](LICENSE) 协议。你可以自由地学习、分享和修改这些 Skill，但请保留原作者的版权声明。
+
+例外：`skills/qingtian-bid/` 不适用 MIT 协议，按其目录内的 [LICENSE](skills/qingtian-bid/LICENSE) 执行（非商业授权，保留全部权利）。
 
 ---
 
