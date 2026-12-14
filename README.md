@@ -213,6 +213,14 @@
 
 **授权**：qingtian-bid 不适用本仓库的 MIT 协议，按目录内的 [LICENSE](skills/qingtian-bid/LICENSE) 执行（非商业授权，保留全部权利）：允许个人非商业学习、研究与技术交流；出售、收费分发、商业代写、付费课程或集成进商业产品，须事先取得作者书面授权。
 
+### hefeishizu-bid
+
+面向青天大模型评审的**长篇**施工组织设计 Skill，当前版本为 **1.0**。招标文件允许施组写到 100 页以上（常见 200 页、500 页）时用它：按评审内容分章、分节写出可溯源、可量化、可复核的施组，篇幅按预算用足而不超限、不注水；逐节、逐项自查确认，成品阶段跑格式与内容门禁、逐页检查交付 PDF，最后出提交前清单。篇幅上限在 100 页及以内的项目用 qingtian-bid。已在 200 页上限的项目上本机回归，500 页还没有实测；成稿交付前须人工逐页核对。
+
+[Skill 入口](skills/hefeishizu-bid/SKILL.md) · [版本记录](skills/hefeishizu-bid/CHANGELOG.md)
+
+**授权**：hefeishizu-bid 不适用本仓库的 MIT 协议，按目录内的 [LICENSE](skills/hefeishizu-bid/LICENSE) 执行（非商业授权，保留全部权利）：允许个人非商业学习、研究与技术交流；出售、收费分发、商业代写、付费课程或集成进商业产品，须事先取得作者书面授权。
+
 ### 🎞️ 16. AI 实战短视频生产工作流（VideoCut）
 > **定位**：把选题、公众号文章或录屏做成抖音 / 视频号竖屏成片的 12 个 Skill，由总入口 `video-workflow` 按阶段调度
 
@@ -248,6 +256,7 @@ Nanford-skills/
 ├── install-video-skills.ps1       # 视频工作流 12 个 Skill 的安装脚本
 └── skills/                       # 核心 Skill 目录
     ├── qingtian-bid/             # 青天评审施组、工艺配图、PDF 交付
+    ├── hefeishizu-bid/           # 青天评审长篇施组（施组上限 100 页以上，常见 200 页、500 页）
     ├── video-workflow/           # 视频生产总入口（references/workspace/ 为规则文档与模板）
     ├── video-project/ … av-export/  # 视频工作流其余 11 个 Skill，各带 scripts/、tests/、agents/
     ├── hubei-subsidy-tracker/     # 湖北惠企政策采集、企业匹配与协作通知
@@ -325,6 +334,15 @@ gh skill install Nanford/Nanford-skills skills/qingtian-bid --agent claude-code 
 
 维护时，同步 `skills/qingtian-bid/`、本页的当前版本和 Skill 的版本记录，再推送到 GitHub `main`。从独立仓库同步时保留 Skill 入口的安装更新段落及 `references/installation.md`。更新检查比较该目录的 Git 版本，其他 Skill 的改动不会触发这项提醒。当前按默认分支分发。如果仓库以后使用 GitHub Releases，发布更新时也须检查最新发行版是否包含新版 Skill。
 
+### 单独安装 hefeishizu-bid
+
+```powershell
+gh skill install Nanford/Nanford-skills skills/hefeishizu-bid --agent codex --scope user
+gh skill install Nanford/Nanford-skills skills/hefeishizu-bid --agent claude-code --scope user
+```
+
+安装后开启新会话。依赖和环境自检见 Skill 目录里的 `requirements.txt` 和 `scripts/check_env.py`。维护时从独立仓库的发版 tag（`hefeishizu-bid-v<版本号>`）同步 `skills/hefeishizu-bid/` 和本页的当前版本，原样同步，不在这里另改。
+
 ### 电商工作流安装
 
 将仓库中的三个电商 Skill 安装到 Codex 与 Claude Code：
@@ -382,7 +400,7 @@ python "$env:USERPROFILE\.codex\skills\video-workflow\scripts\init_workspace.py"
 
 本项目采用 [MIT License](LICENSE) 协议。你可以自由地学习、分享和修改这些 Skill，但请保留原作者的版权声明。
 
-例外：`skills/qingtian-bid/` 不适用 MIT 协议，按其目录内的 [LICENSE](skills/qingtian-bid/LICENSE) 执行（非商业授权，保留全部权利）。
+例外：`skills/qingtian-bid/`、`skills/hefeishizu-bid/` 不适用 MIT 协议，分别按各自目录内的 LICENSE（[qingtian-bid](skills/qingtian-bid/LICENSE)、[hefeishizu-bid](skills/hefeishizu-bid/LICENSE)）执行（非商业授权，保留全部权利）。
 
 ---
 
