@@ -215,9 +215,9 @@
 
 ### hefeishizu-bid
 
-面向青天大模型评审的**长篇**施工组织设计 Skill，当前版本为 **1.0**。招标文件允许施组写到 100 页以上（常见 200 页、500 页）时用它：按评审内容分章、分节写出可溯源、可量化、可复核的施组，篇幅按预算用足而不超限、不注水；逐节、逐项自查确认，成品阶段跑格式与内容门禁、逐页检查交付 PDF，最后出提交前清单。篇幅上限在 100 页及以内的项目用 qingtian-bid。已在 200 页上限的项目上本机回归，500 页还没有实测；成稿交付前须人工逐页核对。
+面向青天大模型评审的**长篇**施工组织设计 Skill，当前版本为 **1.0.1**。招标文件允许施组写到 100 页以上（常见 200 页、500 页）时用它：按评审内容分章、分节写出可溯源、可量化、可复核的施组，篇幅按预算用足而不超限、不注水；逐节、逐项自查确认，成品阶段跑格式与内容门禁、逐页检查交付 PDF，最后出提交前清单。篇幅上限在 100 页及以内的项目用 qingtian-bid。已在 200 页上限的项目上本机回归，500 页还没有实测；成稿交付前须人工逐页核对。
 
-[Skill 入口](skills/hefeishizu-bid/SKILL.md) · [版本记录](skills/hefeishizu-bid/CHANGELOG.md)
+[Skill 入口](skills/hefeishizu-bid/SKILL.md) · [单独安装与更新](skills/hefeishizu-bid/references/installation.md) · [版本记录](skills/hefeishizu-bid/CHANGELOG.md)
 
 **授权**：hefeishizu-bid 不适用本仓库的 MIT 协议，按目录内的 [LICENSE](skills/hefeishizu-bid/LICENSE) 执行（非商业授权，保留全部权利）：允许个人非商业学习、研究与技术交流；出售、收费分发、商业代写、付费课程或集成进商业产品，须事先取得作者书面授权。
 
@@ -341,7 +341,11 @@ gh skill install Nanford/Nanford-skills skills/hefeishizu-bid --agent codex --sc
 gh skill install Nanford/Nanford-skills skills/hefeishizu-bid --agent claude-code --scope user
 ```
 
-安装后开启新会话。依赖和环境自检见 Skill 目录里的 `requirements.txt` 和 `scripts/check_env.py`。维护时从独立仓库的发版 tag（`hefeishizu-bid-v<版本号>`）同步 `skills/hefeishizu-bid/` 和本页的当前版本，原样同步，不在这里另改。
+也可把这句话发给 Agent：“请从 Nanford/Nanford-skills 的 skills/hefeishizu-bid 单独安装 Skill，为当前 Agent 做用户级安装并保留 GitHub 更新跟踪。”
+
+安装后开启新会话。依赖和环境自检见 Skill 目录里的 `requirements.txt` 和 `scripts/check_env.py`。首次使用时，Skill 会在 GitHub CLI 可用且有安装来源记录时检查是否有更新，看到提醒可回复“更新 hefeishizu-bid”。正在编的项目建议编完再更新。[更新命令和旧版迁移方法](skills/hefeishizu-bid/references/installation.md)
+
+维护时从独立仓库的发版 tag（`hefeishizu-bid-v<版本号>`）同步 `skills/hefeishizu-bid/` 和本页的当前版本，原样同步，不在这里另改，再推送到 GitHub `main`。只同步正式版：更新检查比较该目录的 Git 版本，目录有任何改动都会提醒已安装的用户更新，其他 Skill 的改动不会触发。当前按默认分支分发；如果仓库以后使用 tag 或 GitHub Releases，`gh skill install` 会先取最新的那个，发布更新时须确认它包含新版 Skill。
 
 ### 电商工作流安装
 
