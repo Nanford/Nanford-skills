@@ -6,7 +6,8 @@ OUTPUT: per-item checks: structure (prerequisites, order, file, level-1 heading,
         outline and every section confirmed, the tender 附表 the row lists written under their own titles,
         figures and tables numbered per chapter from 图 N-1 / 表 N-1 in order, 长篇第 3 步; numbered 三级、四级标题
         N.K.j / （n） in order) plus
-        the step-4 content gates and reviewed required figures with their placement, with a length hint;
+        the step-4 content gates and reviewed required figures with their placement (in a 暗标 project also no
+        colour picture, v1.1), with a length hint;
         per-section checks and confirmations for items with two or more 二级小节 (check_section /
         confirm_section, 长篇第 2 步); confirmation records writing.items.<no> in
         project-state.json; the stage-5 start and completion conditions; a progress summary.
@@ -33,7 +34,7 @@ import json
 import re
 from pathlib import Path
 
-from build_response_docx import HEADING_PATTERN, IMAGE_PATTERN, strip_markdown_marks
+from build_response_docx import GALLERY_START_PATTERN, HEADING_PATTERN, IMAGE_PATTERN, strip_markdown_marks
 from check_qingtian_gates import item_gate_result, section_gate_result
 from consistency_gates import heading_issues
 from format_state import save_state
@@ -63,7 +64,7 @@ from section_gate import (
     sections_written_ahead,
     subheading_number_issues,
 )
-from visual_assets import load_visual_assets
+from visual_assets import colour_picture_issues, load_visual_assets, single_black_manifest
 
 
 def row_digest(inputs: dict, no: int) -> str:
@@ -139,6 +140,10 @@ def gate_issue(entry: dict) -> str:
     return f"{entry['gate']} [{entry['id']}] {entry['message']}"
 
 
+def no_space(text: str) -> str:
+    return re.sub(r"\s", "", text)
+
+
 def item_visual_issues(project_dir: Path, no: int, draft: Path, text: str) -> list[str]:
     manifest = project_dir / "analysis" / "visual-assets.json"
     if not manifest.is_file():
@@ -150,19 +155,31 @@ def item_visual_issues(project_dir: Path, no: int, draft: Path, text: str) -> li
     if not assets:
         return []
     placements = {path: [] for path in assets}
-    heading = ""
+    heading, gallery = "", None
     for line in map(str.strip, text.splitlines()):
         title = HEADING_PATTERN.fullmatch(line)
         if title:
             heading = strip_markdown_marks(title[2])
+        opened = GALLERY_START_PATTERN.fullmatch(line)
+        if opened or line == "<!-- gallery-end -->":
+            gallery = (opened[1] or "") if opened else None
         image = IMAGE_PATTERN.fullmatch(line)
         if image:
             path = (draft.parent / image[2].strip()).resolve()
             if path in placements:
-                placements[path].append((heading, image[1]))
-    return [f"必需配图“{asset['caption']}”须在小节“{asset['required_section']}”以登记图题插入一次"
-            for path, asset in assets.items()
-            if placements[path] != [(asset["required_section"], asset["caption"])]]
+                placements[path].append((heading, image[1], gallery))
+    # 图题比对不管空格：中英文之间的空格自查前会被 clean_cjk_spacing 删掉，登记的“（AI 生成）”在稿里成了
+    # “（AI生成）”，原来逐字比对就挡住了确认（v1.1 第 6 步回归）；表题本来就不管空格
+    issues = [f"必需配图“{asset['caption']}”须在小节“{asset['required_section']}”以登记图题插入一次"
+              for path, asset in assets.items()
+              if [(section, no_space(caption)) for section, caption, _ in placements[path]]
+              != [(asset["required_section"], no_space(asset["caption"]))]]
+    # 登记了组图题的图（2026-12-16 用户定 B）要放在带同一组图题的组图里，组图题在 gallery-start 标记上
+    issues += [f"图“{asset['caption']}”登记的组图题是“{asset['group']}”：放进 <!-- gallery-start: {asset['group']} -->"
+               for path, asset in assets.items() if asset.get("group")
+               and any(no_space(gallery or "") != no_space(asset["group"]) for _, _, gallery in placements[path])]
+    # 单黑色（不设时随暗标）：本项的图在逐项确认时就查彩色，不等阶段 6（v1.1）
+    return issues + (colour_picture_issues(assets) if single_black_manifest(manifest) else [])
 
 
 def check_item(project_dir: Path, no: int) -> dict:

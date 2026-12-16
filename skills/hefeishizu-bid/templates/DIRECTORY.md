@@ -5,6 +5,7 @@
 | 文件 | 内容 | 使用者 |
 |---|---|---|
 | `visual-assets.json` | 图文清单骨架：schema_version 1、required_jobs 配图作业和 assets 成果，具体字段见 image-generation.md | `scripts/visual_assets.py`、`build_response_docx.py`；相对路径以清单目录为准 |
+| `image-providers.json` | 出图方式的默认设置（v1.1）：本机 Codex（`type: cli`，命令名、存图目录及覆盖用的环境变量，等待时长）；图片 API（Gemini、OpenAI、火山方舟 Seedream）每家写接口、默认模型、覆盖用的环境变量名、放 key 的环境变量名、申请 key 的页面、官方文档和最后核对的情况；不放 key | `scripts/generate_images.py`；模型名会变，用环境变量覆盖，改默认值时重核官方文档并更新 `checked` |
 | `chapter-table-sample.md` | 章、节、小节和两列质量控制点表的可编辑样例。示例同时包含可在 Word 中分段编辑的单元格 | 用 `build_response_docx.py` 生成 Word。表文语法见 `references/visual-layout.md` |
 | `schedule-plan.json` | 虚构进度示例：日历工期、双代号工作及虚工作、里程碑、停工区间、不利天气与环境因素测算（按季节和法定节日逐条登记）| 用经确认的资料编制项目的进度计划；字段与出图方法见 `references/schedule-charts.md` |
 | `deprecated-standards.json` | 常见已废止或替代施工规范对照清单（56 条，覆盖临电/噪声/防火消防/主体结构/地基基坑/防水装饰/脚手架盘扣/钢筋连接/机电设备管道/测量监测/绿色施工/清单计价及市政道桥给排水等高频专业） | `scripts/text_gates.py` 读取核查门禁 W11 |

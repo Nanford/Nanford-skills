@@ -8,6 +8,7 @@
   * heading_page_breaks 为否时，新文件不再强制另起一页（施组有篇幅上限）；chapter_page_breaks 为是时
     只让新文件和一级标题（各章）另起一页，二级以下接排（长篇默认 F7）；
   * 表格统一（长篇第 3 步，用户定）：黑色细线、不加底色、表头加粗居中；text-color 表文样式照 text 排；
+  * 每格都不超过 80 字的数据行不跨页（cantSplit），首列条目不被拆到两页，PDF 检索项完整；更长的行仍可跨页（v1.1）；
   * 暗标模式不生成页眉页脚，也不接受页眉文字；
   * 标题只靠样式定格式，文字不加直接格式，Word 更新目录时条目才按目录样式排；
     所有样式显式关闭斜体（默认模板的 Heading 4 自带斜体）；
@@ -26,7 +27,7 @@
 
 INPUT: ordered Markdown files under shizu-projects/<project>/output, optional page-header text,
        optional explicit document format (otherwise project-state.json or the default preset),
-       project rule card and reviewed visual manifest for compact scene pictures.
+       project rule card and reviewed visual manifest for compact scene pictures (larger ones with 图文模式).
 OUTPUT: one formatted DOCX (document properties blank, personal-info removal on save) plus
         <output>.build-report.json (format record, source list with each file's sha256 at build time, and
         warnings such as missing images, image hashes, the body text paragraph by paragraph (docx_body_text, for
@@ -38,7 +39,8 @@ POS: Final delivery builder for the hefeishizu-bid skill (stage 6) and the forma
 Markdown layout markers (HTML comments, invisible in Markdown preview):
   <!-- cover -->              file top: render this file as the centered cover page
   <!-- toc -->                independent 目录 page, listing native level-one headings
-  <!-- toc-2 --> to toc-5     same layout, with the chosen outline depth
+  <!-- toc-2 --> to toc-5     same layout, with the chosen outline depth; written in the cover file, the TOC
+                              follows the cover on the same page (目录放封面下方, 2026-12-16 用户定 B)
   <!-- notoc -->              next heading renders as a centered bold title outside TOC
                               (used for the three navigation tables)
   <!-- break-all-headings --> file top: every heading in this file starts a new page
@@ -48,6 +50,15 @@ Markdown layout markers (HTML comments, invisible in Markdown preview):
   <!-- panel-grid-start --> / <!-- panel-end --> continuous frames with paragraph dividers
   <!-- chapter-center -->     center the next native level-one heading
   <!-- gallery-start --> / <!-- gallery-end --> two or three image lines, native cells
+  <!-- gallery-start: 图 3-2 组图题 --> / <!-- gallery-end --> a captioned group (图文模式 借鉴入围暗标施组,
+                              2026-12-16 用户定 B): 2, 3, 4, 6 or 8 pictures in rows of up to four, a short
+                              name under each picture in its own cell, the numbered group caption below
+  <!-- side-image-start --> / <!-- side-image-end --> body paragraphs on the left, one registered picture with
+                              its caption on the right (左文右图, 2026-12-16 用户定 B); at most 300 characters
+  <!-- frame-start --> / <!-- frame-row: 标签 --> / <!-- frame-end --> 整节带框 (format switch 整节带框, R16,
+                              2026-12-16 用户定): a heading right after frame-start becomes the shaded title bar,
+                              each frame-row is one row with its label set vertically on the left and the body,
+                              pictures, groups and tables in the right cell; a row without a label spans the frame
   <!-- table-widths: 1,2,3 --> relative widths for the immediately following table
   <!-- table-caption: 表 2-1 检验记录 --> searchable caption above the next table
   <!-- table-style: text -->  editable two-column label and content table (text-color renders the same:
@@ -68,7 +79,8 @@ numbering is stacked on top, so the TOC field renders clean entries.
 Images: a standalone Markdown image line `![说明](路径)` inserts the picture
 centered and auto-scaled to fit the printable area (relative paths resolve
 against the Markdown file's directory). Registered scene pictures use a compact
-size when the project specifies a page limit. Missing files degrade to a visible
+size when the project specifies a page limit; with 图文模式 (rich_visuals, 暗标, v1.1) they are shown larger
+(at most 15×9 cm) and gallery cells get 6 cm instead of 4.2 cm. Missing files degrade to a visible
 placeholder paragraph instead of crashing, and are listed in the JSON result.
 """
 
@@ -98,7 +110,9 @@ from docx_body_text import body_record
 from visual_assets import digest, load_visual_assets
 
 from docx_font_profiles import (
+    OPTIONAL_BOOL_FIELDS,
     file_sha256,
+    format_field_value,
     graphic_text_format,
     heading_font,
     heading_size,
@@ -155,12 +169,49 @@ MARKDOWN_LEAK_PATTERNS = (
     (re.compile(r"\[([^\]]+)\]\(([^)]+)\)"), "Markdown链接语法"),
     (EMPHASIS_PATTERN, "单星号斜体*"),
 )
+# 单图尺寸上限（厘米）：限页项目的场景图和照片压成小图；图文模式（暗标，v1.1）的场景图放大，16:9 的图 15 厘米宽约 8.4 厘米高
+COMPACT_WIDTH_CM, COMPACT_HEIGHT_CM = 9, 4
+SCENE_WIDTH_CM, SCENE_HEIGHT_CM = 15, 9
+# 组图每格的图高上限：图文模式放宽，三张一排时每张仍能看清动作
+GALLERY_HEIGHT_CM, GALLERY_RICH_HEIGHT_CM = 4.2, 6
+# 带组图题的组图（2026-12-16 用户定 B，借鉴一份合肥暗标入围施组）：张数 → 每排张数，一排最多四张，
+# 5 张、7 张排不齐，拆组或增减；彩色时图名格加浅底（本 Skill 自己的配色），单黑色不加
+GROUP_COLUMNS = {2: 2, 3: 3, 4: 4, 6: 3, 8: 4}
+CAPTION_CELL_FILL = "EEF2EC"
+# 图文模式且允许彩色时表头行和两列表文的条目列加浅底（2026-12-16 用户定 B）；其他项目照长篇第 3 步用户定的不加底色
+TABLE_HEADER_FILL = "E1EBE4"
+# 左文右图（2026-12-16 用户定 B）：文字占六成、图占四成；图旁只放一两段，字多了图就悬在半空
+SIDE_WIDTHS = [3.0, 2.0]
+SIDE_TEXT_MAX_CHARS = 300
+GALLERY_START_PATTERN = re.compile(r"^<!--\s*gallery-start(?::\s*(.+?))?\s*-->$")
+# 整节带框（格式“整节带框”，2026-12-16 用户定：用户提供参考施组、确认照它排时打开，R16）：小节标题排在框顶的
+# 标题条，左列竖排标签（如“保障措施”），右列正文和图。配色用本 Skill 自己的浅色（用户定不照搬参考），单黑色不加底
+FRAME_ROW_PATTERN = re.compile(r"^<!--\s*frame-row(?::\s*(.+?))?\s*-->$")
+FRAME_LABEL_CM = 1.4
+FRAME_CELL_PAD_CM = 0.4  # 单元格左右内边距合计，框内的图和组图按右列减去它排
+FRAME_TITLE_FILL, FRAME_LABEL_FILL = TABLE_HEADER_FILL, CAPTION_CELL_FILL
+FRAME_TEXT_STYLE = "Bid Frame Text"
+# 框内内容按右列宽排：图、组图、数据表都读 content_width_cm()
+_CONTENT_WIDTH: ContextVar[float | None] = ContextVar("content_width_cm", default=None)
+
+
 def active_format() -> dict:
     return _ACTIVE_FORMAT.get() or preset_format()
 
 
+def content_width_cm() -> float:
+    """版心宽；框内排版时是右列宽（整节带框）。"""
+    override = _CONTENT_WIDTH.get()
+    if override is not None:
+        return override
+    return format_value("page_width_cm") - format_value("margin_left_cm") - format_value("margin_right_cm")
+
+
 def format_value(key: str) -> str | float | bool | None:
-    return active_format()[key]
+    record = active_format()
+    if key in OPTIONAL_BOOL_FIELDS:  # 可选开关：图文模式不写就是否，单黑色不写随暗标；老项目的格式记录里没有这些键
+        return bool(format_field_value(record, key))
+    return record[key]
 
 
 def set_run_font(run, size_pt: float, bold: bool = False, font: str | None = None) -> None:
@@ -268,6 +319,10 @@ def configure_document_styles(document: Document) -> None:
     for name in ("Header", "Footer", *(f"TOC {level}" for level in range(1, 6))):
         style = document.styles[name] if name in document.styles else document.styles.add_style(name, WD_STYLE_TYPE.PARAGRAPH)
         configure_style(style, format_value("header_footer_size_pt" if name in {"Header", "Footer"} else "body_size_pt"), False)
+    # 框内正文（整节带框）：格式同正文，校验器按正文核对，不按表格字号
+    frame_style = document.styles.add_style(FRAME_TEXT_STYLE, WD_STYLE_TYPE.PARAGRAPH)
+    frame_style.base_style = document.styles["Normal"]
+    configure_style(frame_style, record["body_size_pt"], False)
     for role, name in (("table", "Bid Table Text"), ("caption", "Bid Figure Caption")):
         spec = graphic_text_format(record, role)
         style = document.styles.add_style(name, WD_STYLE_TYPE.PARAGRAPH)
@@ -433,7 +488,7 @@ def set_table_geometry(table, widths: list[float], *, repeat_header: bool = True
     """Fix grid and cell widths together: Word otherwise reflows long Chinese columns."""
     table.autofit = False
     table.alignment = WD_TABLE_ALIGNMENT.CENTER
-    total = format_value("page_width_cm") - format_value("margin_left_cm") - format_value("margin_right_cm")
+    total = content_width_cm()
     for column, weight in zip(table.columns, widths):
         column.width = Cm(total * weight / sum(widths))
     for row in table.rows:
@@ -441,12 +496,12 @@ def set_table_geometry(table, widths: list[float], *, repeat_header: bool = True
             cell.width = Cm(total * weight / sum(widths))
             for shade in list(cell._tc.get_or_add_tcPr().findall(qn("w:shd"))):
                 shade.getparent().remove(shade)
-        # A single exceptionally long data row must be able to span pages; galleries
-        # are bounded in height separately and must keep picture and caption together.
+        # A single exceptionally long data row must be able to span pages (short rows are kept whole by
+        # keep_short_rows_together); galleries are bounded in height separately and keep picture and caption together.
     if repeat_header:
         table.rows[0]._tr.get_or_add_trPr().append(OxmlElement("w:tblHeader"))
     borders = OxmlElement("w:tblBorders")
-    if format_value("blind_mode"):
+    if format_value("single_black"):  # 单黑色（不设时随暗标，2026-12-16 用户定）
         border_color = "000000"
     elif border_color is None:
         border_color = "000000" if repeat_header else format_value("frame_color") or "000000"
@@ -456,6 +511,28 @@ def set_table_geometry(table, widths: list[float], *, repeat_header: bool = True
             edge.set(qn(f"w:{key}"), value)
         borders.append(edge)
     table._tbl.tblPr.append(borders)
+
+
+def shade_cell(cell, fill: str) -> None:
+    """单元格浅底：彩色项目的组图图名格（2026-12-16 用户定 B）；单黑色项目不调用。"""
+    tc_pr = cell._tc.get_or_add_tcPr()
+    for shade in list(tc_pr.findall(qn("w:shd"))):
+        tc_pr.remove(shade)
+    shd = OxmlElement("w:shd")
+    for key, value in (("val", "clear"), ("color", "auto"), ("fill", fill)):
+        shd.set(qn(f"w:{key}"), value)
+    tc_pr.append(shd)
+
+
+SHORT_ROW_MAX_CHARS = 80  # 每格都不超过这么多字的数据行不跨页；更长的行仍可跨页续排，免得整行挤到下一页留大空白
+
+
+def keep_short_rows_together(table, rows: list[list[str]]) -> None:
+    """短数据行不跨页（w:cantSplit）：行被拆到两页时首列的条目也被拆开，PDF 里一页上找不到完整的检索项，
+    导出检查判“缺少可检索文本”（v1.1 第 6 步回归：物资表“钢管脚手架（Φ48.3×3.6）”跨页）。"""
+    for table_row, cells in zip(table.rows[1:], rows[1:]):
+        if all(len(cell) <= SHORT_ROW_MAX_CHARS for cell in cells):
+            table_row._tr.get_or_add_trPr().append(OxmlElement("w:cantSplit"))
 
 
 def add_table(document: Document, rows: list[list[str]], widths: list[float] | None = None,
@@ -470,8 +547,10 @@ def add_table(document: Document, rows: list[list[str]], widths: list[float] | N
     table = document.add_table(rows=len(rows), cols=column_count)
     table.style = "Table Grid"
     # 表格统一（长篇第 3 步，用户定）：黑色细线、不加底色、表头加粗居中；text-color 照 text 排，不再着色。
+    # 例外：图文模式且允许彩色的（暗标，2026-12-16 用户定 B），表头行和条目列加浅底，见下面 header_fill
     default_widths = [1.0, 4.0] if text_style else [1.0] * column_count
     set_table_geometry(table, widths or default_widths)
+    keep_short_rows_together(table, rows)
     if text_style:
         # 用内边距与内容自动换行保持可读性，长行仍可跨页续排。
         margins = OxmlElement("w:tblCellMar")
@@ -482,6 +561,7 @@ def add_table(document: Document, rows: list[list[str]], widths: list[float] | N
             margins.append(edge)
         table._tbl.tblPr.insert_element_before(margins, "w:tblLook")
     spec = graphic_text_format(active_format(), "table")
+    header_fill = TABLE_HEADER_FILL if format_value("rich_visuals") and not format_value("single_black") else None
     for row_index, row in enumerate(rows):
         for column_index in range(column_count):
             cell = table.cell(row_index, column_index)
@@ -490,6 +570,8 @@ def add_table(document: Document, rows: list[list[str]], widths: list[float] | N
             is_label = bool(text_style) and column_index == 0
             if text_style:
                 cell.vertical_alignment = WD_CELL_VERTICAL_ALIGNMENT.CENTER
+            if header_fill and (is_header or is_label):
+                shade_cell(cell, header_fill)
             parts = TABLE_CELL_BREAK.split(text)
             for index, part in enumerate(parts):
                 paragraph = cell.paragraphs[0] if index == 0 else cell.add_paragraph()
@@ -526,9 +608,10 @@ def _is_panel_title(element) -> bool:
 
 def decorate_panel(elements, *, grid: bool = False) -> None:
     """Borders leave Heading paragraphs in the document body, preserving TOC/gate discovery."""
-    blind = bool(format_value("blind_mode"))
-    frame_color = "000000" if blind else (format_value("frame_color") or "000000")
-    title_fill = None if blind else format_value("title_bar_fill")
+    # 单黑色时框线一律黑、不设底纹；原来随暗标一律如此，2026-12-16 用户定改为格式字段（不设时随暗标）
+    mono = bool(format_value("single_black"))
+    frame_color = "000000" if mono else (format_value("frame_color") or "000000")
+    title_fill = None if mono else format_value("title_bar_fill")
     for element in elements:
         if element.tag != qn("w:p"):
             continue
@@ -621,8 +704,10 @@ def add_image(
     *,
     compact: bool = False,
     landscape: bool = False,
+    scene: bool = False,
 ) -> bool:
-    """居中插入图片并按可打印区域等比缩放；文件缺失时降级为占位段落。横向页按对调后的宽高算版心。"""
+    """居中插入图片并按可打印区域等比缩放；文件缺失时降级为占位段落。横向页按对调后的宽高算版心。
+    compact 是限页项目的小图（9×4 厘米内），scene 是图文模式的场景图（15×9 厘米内）。"""
     paragraph = document.add_paragraph(style="Normal")
     paragraph.alignment = WD_ALIGN_PARAGRAPH.CENTER
     spacing = 3 if compact else 6
@@ -639,11 +724,14 @@ def add_image(
         paper_width, paper_height = format_value("page_width_cm"), format_value("page_height_cm")
         if landscape:
             paper_width, paper_height = paper_height, paper_width
-        width = paper_width - format_value("margin_left_cm") - format_value("margin_right_cm")
+        width = paper_width - format_value("margin_left_cm") - format_value("margin_right_cm") if landscape \
+            else content_width_cm()
         # Reserve room for the caption; keep the image and its searchable caption together.
         height = paper_height - format_value("margin_top_cm") - format_value("margin_bottom_cm") - 2.5
         if compact:
-            width, height = min(width, 9), min(height, 4)
+            width, height = min(width, COMPACT_WIDTH_CM), min(height, COMPACT_HEIGHT_CM)
+        elif scene:
+            width, height = min(width, SCENE_WIDTH_CM), min(height, SCENE_HEIGHT_CM)
         picture = run.add_picture(BytesIO(image_bytes) if image_bytes is not None else str(image_path), width=Cm(width))
         neutral_picture_name(picture)
         max_height = Cm(height)
@@ -773,14 +861,22 @@ def add_cover_page(document: Document, lines: list[str]) -> None:
             set_run_font(run, format_value("cover_info_size_pt"), bold=False)
 
 
+def toc_instruction(depth: int, blind: bool) -> str:
+    """目录域指令。暗标不得设置页码，目录加 \\n 只列标题、不带页码：不加的话 Word/WPS 更新目录后
+    每条目录都带 PAGEREF 页码域，阶段 6 --final 判阻断（v1.1 第 6 步回归）。"""
+    return f'TOC \\o "1-{depth}" \\h \\z \\u' + (" \\n" if blind else "")
+
+
 def add_toc_block(document: Document, page_break_before: bool, depth: int) -> None:
     add_plain_title(document, "目　录", page_break_before)
     paragraph = document.add_paragraph(style="Normal")
     configure_paragraph_format(paragraph.paragraph_format)
+    blind = bool(format_value("blind_mode"))
     add_field_runs(
         paragraph,
-        f'TOC \\o "1-{depth}" \\h \\z \\u',
-        "【目录域：在 Word/WPS 中全选后按 F9 或右键「更新域」生成带页码目录】",
+        toc_instruction(depth, blind),
+        "【目录域：在 Word/WPS 中全选后按 F9 或右键「更新域」生成目录（暗标不带页码）】" if blind
+        else "【目录域：在 Word/WPS 中全选后按 F9 或右键「更新域」生成带页码目录】",
         format_value("body_size_pt"),
         annotation_placeholder=True,
     )
@@ -803,6 +899,7 @@ class MarkdownRenderer:
         self.limited_pages = limited_pages
         self.image_sources: list[dict] = []
         self.active_heading: str | None = None
+        self.frame: dict | None = None  # 正在排的整节带框：起点、标题段、各行起点
 
     def _image_input(self, markdown_path: Path, line: str) -> tuple[Path, str, bytes | None]:
         match = IMAGE_PATTERN.fullmatch(line.strip())
@@ -814,7 +911,8 @@ class MarkdownRenderer:
         sha = hashlib.sha256(data).hexdigest() if data is not None else None
         if self.assets is not None:
             asset = self.assets.get(path)
-            if asset is None or asset["caption"] != caption or asset["sha256"] != sha:
+            # 图题比对不管空格：自查前清洗中英文空格，登记的“（AI 生成）”在稿里是“（AI生成）”（v1.1 第 6 步回归）
+            if asset is None or re.sub(r"\s", "", asset["caption"]) != re.sub(r"\s", "", caption) or asset["sha256"] != sha:
                 raise ValueError(f"图片未登记、图题不一致或检查后被替换：{path.name}")
             required_section = asset["required_section"]
             if required_section and self.active_heading != required_section:
@@ -825,15 +923,25 @@ class MarkdownRenderer:
             entry = {"file": str(path), "sha256": sha, "caption": caption}
             if self.assets is not None and path in self.assets and self.assets[path].get("kind"):
                 entry["kind"] = self.assets[path]["kind"]
+            if self.assets is not None and path in self.assets and self.assets[path].get("group"):
+                entry["group"] = self.assets[path]["group"]
             self.image_sources.append(entry)
         return path, caption, data
 
-    def _gallery(self, markdown_path: Path, lines: list[str]) -> None:
+    def _gallery(self, markdown_path: Path, lines: list[str], group: str | None = None) -> None:
         if self.assets is None:
             raise ValueError("组图须提供 visual_manifest，完成图片登记与检查")
         images = [self._image_input(markdown_path, line) for line in lines if line.strip()]
+        for path, _, _ in images:
+            registered = self.assets[path].get("group")
+            # 图题比对不管空格（自查前清洗中英文空格）
+            if (registered or group) and re.sub(r"\s", "", registered or "") != re.sub(r"\s", "", group or ""):
+                raise ValueError(f"组图题和登记的不一致：{path.name} 登记的组图题是“{registered or '（无）'}”")
+        if group:
+            self._captioned_gallery(images, group)
+            return
         if len(images) not in (2, 3):
-            raise ValueError("一组图片须为 2 或 3 张；更多图片拆成多组")
+            raise ValueError("一组图片须为 2 或 3 张；更多图片拆成多组，或写组图题（gallery-start: 图 N-k ……）排二到四张一排")
         table = self.document.add_table(rows=1, cols=len(images))
         set_table_geometry(table, [1.0] * len(images), repeat_header=False)
         table.rows[0]._tr.get_or_add_trPr().append(OxmlElement("w:cantSplit"))
@@ -845,14 +953,201 @@ class MarkdownRenderer:
             if pending_break:
                 set_page_break_before(paragraph)
             paragraph.paragraph_format.keep_with_next = True
-            picture = paragraph.add_run().add_picture(BytesIO(data), width=cell.width - Cm(0.4))
-            neutral_picture_name(picture)
-            if picture.height > Cm(4.2):
-                picture.width = round(picture.width * Cm(4.2) / picture.height)
-                picture.height = Cm(4.2)
+            self._gallery_picture(paragraph, cell, data)
             add_caption(cell, caption)
         self.rendered_any_block = True
         self.last_heading_level = None
+
+    def _gallery_picture(self, paragraph, cell, data: bytes) -> None:
+        picture = paragraph.add_run().add_picture(BytesIO(data), width=cell.width - Cm(0.4))
+        neutral_picture_name(picture)
+        cap = Cm(GALLERY_RICH_HEIGHT_CM if format_value("rich_visuals") else GALLERY_HEIGHT_CM)
+        if picture.height > cap:
+            picture.width = round(picture.width * cap / picture.height)
+            picture.height = cap
+
+    def _captioned_gallery(self, images: list, group: str) -> None:
+        """带组图题的组图：每排一行图、下面一行短图名，整组的编号图题排在表下（图题在图下）。"""
+        columns = GROUP_COLUMNS.get(len(images))
+        if columns is None:
+            raise ValueError(f"带组图题的组图须为 2、3、4、6 或 8 张（现在 {len(images)} 张）：一排最多四张，排不齐的拆组")
+        rows = [images[n:n + columns] for n in range(0, len(images), columns)]
+        table = self.document.add_table(rows=2 * len(rows), cols=columns)
+        set_table_geometry(table, [1.0] * columns, repeat_header=False)
+        fill = None if format_value("single_black") else CAPTION_CELL_FILL
+        pending_break = self._consume_break()
+        for index, row_images in enumerate(rows):
+            picture_row, name_row = table.rows[2 * index], table.rows[2 * index + 1]
+            for row in (picture_row, name_row):
+                row._tr.get_or_add_trPr().append(OxmlElement("w:cantSplit"))
+            for cell, name_cell, (_, caption, data) in zip(picture_row.cells, name_row.cells, row_images):
+                paragraph = cell.paragraphs[0]
+                paragraph.alignment = WD_ALIGN_PARAGRAPH.CENTER
+                configure_paragraph_format(paragraph.paragraph_format, single=True)
+                if pending_break:
+                    set_page_break_before(paragraph)
+                    pending_break = False
+                paragraph.paragraph_format.keep_with_next = True  # 图和它下面的图名不分页
+                self._gallery_picture(paragraph, cell, data)
+                name = add_caption(name_cell, caption, keep_next=index + 1 < len(rows))
+                name_cell._tc.remove(name_cell.paragraphs[0]._p)  # 去掉单元格自带的空段，只留图名
+                if fill:
+                    shade_cell(name_cell, fill)
+        add_caption(self.document, group)
+        self.rendered_any_block = True
+        self.last_heading_level = None
+
+    def _side_image(self, markdown_path: Path, lines: list[str]) -> None:
+        """左文右图：一行两格，左边正文段落（照正文格式），右边一张已登记的图和它的图题。"""
+        if self.assets is None:
+            raise ValueError("左文右图须提供 visual_manifest，完成图片登记与检查")
+        texts, images = [], []
+        for line in map(str.strip, lines):
+            if not line:
+                continue
+            if IMAGE_PATTERN.fullmatch(line):
+                images.append(self._image_input(markdown_path, line))
+            elif line.startswith(("#", "|", "<!--")) or re.match(r"^[-*+]\s+", line):
+                raise ValueError("左文右图里只放正文段落和一张图，不放标题、表格、列表和别的标记")
+            else:
+                texts.append(line)
+        if len(images) != 1 or not texts:
+            raise ValueError("左文右图须有正文段落和恰好一张图")
+        path, caption, data = images[0]
+        if self.assets[path].get("group"):
+            raise ValueError(f"登记了组图题的图须放进带同一组图题的组图（gallery-start: {self.assets[path]['group']}）："
+                             f"{path.name}")
+        chars = sum(len(re.sub(r"\s", "", strip_markdown_marks(text))) for text in texts)
+        if chars > SIDE_TEXT_MAX_CHARS:
+            raise ValueError(f"左文右图的文字约 {chars} 字，超过 {SIDE_TEXT_MAX_CHARS} 字：图旁只放一两段，其余移到块外")
+        table = self.document.add_table(rows=1, cols=2)
+        set_table_geometry(table, SIDE_WIDTHS, repeat_header=False)
+        table.rows[0]._tr.get_or_add_trPr().append(OxmlElement("w:cantSplit"))
+        text_cell, picture_cell = table.rows[0].cells
+        pending_break = self._consume_break()
+        for index, text in enumerate(texts):
+            add_body_paragraph(text_cell, text, page_break_before=pending_break and index == 0)
+        text_cell._tc.remove(text_cell.paragraphs[0]._p)  # 去掉单元格自带的空段
+        paragraph = picture_cell.paragraphs[0]
+        paragraph.alignment = WD_ALIGN_PARAGRAPH.CENTER
+        configure_paragraph_format(paragraph.paragraph_format, single=True)
+        paragraph.paragraph_format.keep_with_next = True
+        picture = paragraph.add_run().add_picture(BytesIO(data), width=picture_cell.width - Cm(0.4))
+        neutral_picture_name(picture)
+        if picture.height > Cm(SCENE_HEIGHT_CM):
+            picture.width = round(picture.width * Cm(SCENE_HEIGHT_CM) / picture.height)
+            picture.height = Cm(SCENE_HEIGHT_CM)
+        add_caption(picture_cell, caption)
+        picture_cell.vertical_alignment = WD_CELL_VERTICAL_ALIGNMENT.CENTER
+        self.rendered_any_block = True
+        self.last_heading_level = None
+
+    def _body_end(self) -> int:
+        """正文里下一个块的位置：body 最后一个子元素是 sectPr，新段落、表格都插在它前面。"""
+        return len(self.document._element.body) - 1
+
+    def _open_frame(self) -> None:
+        if not format_value("framed_sections"):
+            raise ValueError("整节带框要先在格式里打开“整节带框”（用户提供参考施组、解析版式后确认照它排，R16）")
+        if self.frame is not None:
+            raise ValueError("frame 不支持嵌套：先写 frame-end")
+        width = content_width_cm() - FRAME_LABEL_CM - FRAME_CELL_PAD_CM
+        self.frame = {"start": self._body_end(), "title": None, "break": self._consume_break(), "rows": [],
+                      "token": _CONTENT_WIDTH.set(width)}
+
+    def _frame_title(self, paragraph, level: int, needs_break: bool) -> bool:
+        """frame-start 后紧跟的标题排进框顶的标题条；框内后面的标题照常排在格里。返回是否当了标题条。"""
+        frame = self.frame
+        if frame is None or frame["title"] is not None or frame["rows"] or self._body_end() - frame["start"] != 1:
+            return False
+        frame["title"], frame["break"] = paragraph._p, frame["break"] or needs_break
+        return True
+
+    def _frame_row(self, label: str | None) -> None:
+        if self.frame is None:
+            raise ValueError("frame-row 缺少 frame-start")
+        self.frame["rows"].append({"label": label.strip() if label else None, "start": self._body_end()})
+
+    def _frame_segments(self, elements: list) -> list[tuple[str | None, list]]:
+        """把框里渲染出的块按 frame-row 切成行；标题条之后、第一个 frame-row 之前的内容是一行不带标签的。"""
+        frame, start = self.frame, self.frame["start"]
+        first = 1 if frame["title"] is not None else 0
+        bounds = [(row["label"], row["start"] - start) for row in frame["rows"]]
+        if not bounds or bounds[0][1] > first:
+            bounds.insert(0, (None, first))
+        segments = []
+        for (label, begin), (_, end) in zip(bounds, [*bounds[1:], (None, len(elements))]):
+            if begin >= end:
+                raise ValueError(f"frame-row“{label or '（无标签）'}”下面没有内容")
+            segments.append((label, elements[begin:end]))
+        return segments
+
+    def _close_frame(self) -> None:
+        if self.frame is None:
+            raise ValueError("frame-end 缺少 frame-start")
+        frame = self.frame
+        _CONTENT_WIDTH.reset(frame["token"])
+        elements = list(self.document._element.body)[frame["start"]:self._body_end()]
+        segments = self._frame_segments(elements)
+        title = frame["title"]
+        table = self.document.add_table(rows=len(segments) + (title is not None), cols=2)
+        total = content_width_cm()
+        set_table_geometry(table, [FRAME_LABEL_CM, total - FRAME_LABEL_CM], repeat_header=False,
+                           border_color=format_value("frame_color") or "000000")
+        colour = not format_value("single_black")
+        rows = list(table.rows)
+        if title is not None:
+            cell = rows.pop(0).cells[0].merge(table.rows[0].cells[1])
+            table.rows[0]._tr.get_or_add_trPr().append(OxmlElement("w:cantSplit"))
+            self._fill_frame_cell(cell, [title])
+            if colour:
+                shade_cell(cell, format_value("title_bar_fill") or FRAME_TITLE_FILL)
+        for row, (label, blocks) in zip(rows, segments):
+            content = row.cells[1]
+            if label is None:
+                content = row.cells[0].merge(row.cells[1])
+            else:
+                self._frame_label(row.cells[0], label, colour)
+            self._fill_frame_cell(content, blocks)
+        if frame["break"]:
+            add_page_break_paragraph(self.document)
+            table._tbl.addprevious(self.document._element.body[self._body_end() - 1])
+        self.frame = None
+        self.rendered_any_block = True
+        self.last_heading_level = None
+
+    def _frame_label(self, cell, label: str, colour: bool) -> None:
+        """左列标签竖排（tbRlV：中文字头朝上逐字往下排），居中。"""
+        cell.vertical_alignment = WD_CELL_VERTICAL_ALIGNMENT.CENTER
+        direction = OxmlElement("w:textDirection")
+        direction.set(qn("w:val"), "tbRlV")
+        cell._tc.get_or_add_tcPr().append(direction)
+        paragraph = cell.paragraphs[0]
+        paragraph.style = self.document.styles["Bid Table Text"]
+        paragraph.alignment = WD_ALIGN_PARAGRAPH.CENTER
+        configure_paragraph_format(paragraph.paragraph_format, text_format=graphic_text_format(active_format(), "table"))
+        spec = graphic_text_format(active_format(), "table")
+        set_run_font(paragraph.add_run(label), spec["body_size_pt"], bold=True, font=spec["body_font"])
+        if colour:
+            shade_cell(cell, FRAME_LABEL_FILL)
+
+    def _fill_frame_cell(self, cell, blocks: list) -> None:
+        """把渲染好的段落、图和表挪进格子：正文段落改用框内正文样式；格子须以段落收尾（Word 的要求）。"""
+        tc = cell._tc
+        for paragraph in tc.findall(qn("w:p")):
+            tc.remove(paragraph)
+        normal = self.document.styles["Normal"].style_id
+        frame_style = self.document.styles[FRAME_TEXT_STYLE].style_id
+        for block in blocks:
+            tc.append(block)
+            if block.tag != qn("w:p"):
+                continue
+            p_pr = block.get_or_add_pPr()
+            style = p_pr.find(qn("w:pStyle"))
+            if style is None or style.get(qn("w:val")) == normal:
+                p_pr.get_or_add_pStyle().set(qn("w:val"), frame_style)
+        if tc[-1].tag != qn("w:p"):
+            tc.append(OxmlElement("w:p"))
 
     def _consume_break(self) -> bool:
         pending = self.pending_break
@@ -881,6 +1176,12 @@ class MarkdownRenderer:
             add_cover_page(self.document, [
                 line for line in lines if not MARKER_PATTERN.match(line.strip())
             ])
+            # 封面文件里写了目录标记的，目录排在封面下方、不另起页（2026-12-16 用户定 B，参考的入围暗标施组
+            # 目录只列章、放在封面下方，省出一两页）；没写的照旧由 00-目录.md 另起一页
+            cover_toc = next((TOC_MARKER.fullmatch(match[1]) for match in map(MARKER_PATTERN.match, map(str.strip, lines))
+                              if match and TOC_MARKER.fullmatch(match[1])), None)
+            if cover_toc and format_value("require_toc"):
+                add_toc_block(self.document, False, int(cover_toc[1] or 1))
             self.rendered_any_block = True
             self.last_heading_level = None
             self.pending_break = True
@@ -930,16 +1231,46 @@ class MarkdownRenderer:
                 index += 1
                 continue
 
-            if stripped == "<!-- gallery-start -->":
+            gallery_match = GALLERY_START_PATTERN.fullmatch(stripped)
+            if gallery_match:
                 end = next((n for n in range(index + 1, len(lines))
                             if lines[n].strip() == "<!-- gallery-end -->"), None)
                 if end is None:
                     raise ValueError("gallery-start 缺少 gallery-end")
-                self._gallery(markdown_path, lines[index + 1:end])
+                self._gallery(markdown_path, lines[index + 1:end], gallery_match[1])
                 index = end + 1
                 continue
             if stripped == "<!-- gallery-end -->":
                 raise ValueError("gallery-end 缺少 gallery-start")
+            if stripped == "<!-- side-image-start -->":
+                end = next((n for n in range(index + 1, len(lines))
+                            if lines[n].strip() == "<!-- side-image-end -->"), None)
+                if end is None:
+                    raise ValueError("side-image-start 缺少 side-image-end")
+                self._side_image(markdown_path, lines[index + 1:end])
+                index = end + 1
+                continue
+            if stripped == "<!-- side-image-end -->":
+                raise ValueError("side-image-end 缺少 side-image-start")
+            if stripped == "<!-- frame-start -->":
+                if panel_start is not None:
+                    raise ValueError("frame 不能放进 panel")
+                self._open_frame()
+                index += 1
+                continue
+            frame_row = FRAME_ROW_PATTERN.fullmatch(stripped)
+            if frame_row:
+                self._frame_row(frame_row[1])
+                index += 1
+                continue
+            if stripped == "<!-- frame-end -->":
+                self._close_frame()
+                index += 1
+                continue
+            framed_marker = MARKER_PATTERN.match(stripped)
+            if self.frame is not None and (stripped in {"<!-- panel-start -->", "<!-- panel-grid-start -->"} or (
+                    framed_marker and (framed_marker[1] == "pagebreak" or TOC_MARKER.fullmatch(framed_marker[1])))):
+                raise ValueError(f"框内（frame-start 到 frame-end）不能写 {stripped}")
             if stripped in {"<!-- panel-start -->", "<!-- panel-grid-start -->"}:
                 if panel_start is not None:
                     raise ValueError("panel 不支持嵌套")
@@ -1007,10 +1338,16 @@ class MarkdownRenderer:
             if image_match:
                 image_path, caption, image_bytes = self._image_input(markdown_path, stripped)
                 asset = self.assets[image_path] if self.assets is not None else {}
+                if asset.get("group"):
+                    raise ValueError(f"登记了组图题的图须放进带同一组图题的组图（gallery-start: {asset['group']}）："
+                                     f"{image_path.name}")
                 layout = asset.get("layout")
-                if layout is None and self.limited_pages and asset.get("kind") in {"ai-illustration", "source-photo"}:
-                    layout = "compact"
+                if layout is None and asset.get("kind") in {"ai-illustration", "source-photo"}:
+                    # 图文模式（暗标）场景图放大给评委看；其他限页项目照旧压成小图
+                    layout = "scene" if format_value("rich_visuals") else "compact" if self.limited_pages else None
                 landscape = layout == "landscape"
+                if landscape and self.frame is not None:
+                    raise ValueError(f"横向插页的图不能放进框里：{image_path.name}")
                 if landscape:  # 横向页自带换页，待换页的标记在这里用掉；紧跟上一张横向图时删掉中间空的纵向节
                     self._consume_break()
                     drop_empty_last_section(self.document)
@@ -1024,6 +1361,7 @@ class MarkdownRenderer:
                     image_bytes=image_bytes,
                     compact=layout == "compact",
                     landscape=landscape,
+                    scene=layout == "scene",
                 )
                 if landscape:
                     start_section(self.document, landscape=False)
@@ -1046,7 +1384,14 @@ class MarkdownRenderer:
                     notoc_next_heading = False
                     self.last_heading_level = None
                 else:
-                    paragraph = add_heading(self.document, text, level, needs_break)
+                    if self.frame is not None and level == 1:
+                        raise ValueError(f"一级标题放在框外：{text}")
+                    # 框顶标题条的分页由整张框表承担（Word 不认格子里的段前分页）
+                    title_slot = (self.frame is not None and self.frame["title"] is None and not self.frame["rows"]
+                                  and self._body_end() == self.frame["start"])
+                    paragraph = add_heading(self.document, text, level, needs_break and self.frame is None)
+                    if title_slot:
+                        self._frame_title(paragraph, level, needs_break)
                     self.active_heading = strip_markdown_marks(text)
                     if center_chapter and level == 1:
                         paragraph.alignment = WD_ALIGN_PARAGRAPH.CENTER
@@ -1091,6 +1436,8 @@ class MarkdownRenderer:
                 self.rendered_any_block = True
                 self.last_heading_level = None
             index += 1
+        if self.frame is not None:
+            raise ValueError("frame-start 缺少 frame-end（框要在同一个文件里闭合）")
         if any(value is not None for value in (panel_start, table_widths, table_caption, table_style)) or center_chapter:
             raise ValueError("版式标记未闭合或表格缺失")
 
@@ -1152,6 +1499,8 @@ def build_response_docx(
                 limited_pages = (isinstance(limit, dict) and limit.get("basis") != UNSPECIFIED
                                  and not check_page_limit(limit))
     format_token = _ACTIVE_FORMAT.set(selected_format)
+    # 框内宽度只在一次出稿里有效：框没闭合就报错时也不能漏给下一次出稿
+    width_token = _CONTENT_WIDTH.set(None)
     try:
         document = Document()
         scrub_document_properties(document)
@@ -1207,6 +1556,7 @@ def build_response_docx(
             renderer.warnings.append(f"构建报告写入失败: {report_path} ({exc})")
         return result
     finally:
+        _CONTENT_WIDTH.reset(width_token)
         _ACTIVE_FORMAT.reset(format_token)
 
 

@@ -59,12 +59,13 @@ def readability_stats(text: str) -> dict:
     }
 
 
-def w18_hits(text: str, title: str) -> list[dict]:
+def w18_hits(text: str, title: str, *, framed: bool = False) -> list[dict]:
     """本项读起来像代码表还是像论述（2026-12-07 用户定 A）：表格文字占比过高、长句堆叠、正文满是“第N日”、
     几乎不写为什么这样做，每超一项提示一条。只提示，写不短的长句、确实要用日序的说明理由。"""
     stats = readability_stats(text)
     hits = []
-    if not TABULAR_TITLE.search(title) and stats["table_share"] > TABLE_SHARE_MAX:
+    # 打开“整节带框”的项目照参考施组排表（R16 的例外，2026-12-16 用户定），表格占比不提示
+    if not framed and not TABULAR_TITLE.search(title) and stats["table_share"] > TABLE_SHARE_MAX:
         hits.append(hit("W18", "table-share", f"表格文字占本项 {stats['table_share']:.0%}（超过 {TABLE_SHARE_MAX:.0%}）："
                         "措施、做法改回成段论述，表格只留机械、劳动力、物资、进度、控制点这类天然成表的内容（R16）"))
     if stats["prose_chars"] < MIN_PROSE_CHARS:

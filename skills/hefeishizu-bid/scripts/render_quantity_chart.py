@@ -3,8 +3,9 @@
 INPUT: a chart JSON (schema hfsz-quantity-chart/1: name, unit, category_label, categories, 1～3 series with one
        non-negative value per category, source_refs naming the cards the numbers come from), an output directory,
        optional font and --monochrome; the drawing helpers of render_schedule.py.
-OUTPUT: <name>.svg and <name>.png (300 dpi) with horizontal bars and the value written at each bar end (thousands
-        separators, as the body writes them), and <name>.md,
+OUTPUT: <name>.svg and <name>.png (300 dpi, 2000 px ≈ one column wide; text 40–44 px ≈ 9.6–10.6 pt when inserted full
+        width) with horizontal bars and the value written at each bar end (thousands separators, as the body writes
+        them), and <name>.md,
         a Markdown table of the same numbers with a 合计 row to place next to the figure, so nothing the chart says
         lives only in the picture. A JSON summary (files, PNG sha256, totals) on stdout.
 POS: deterministic stage-5 drawing tool beside render_schedule.py (长篇对照复盘 2026-12-09, 用户定 g): figures that
@@ -31,7 +32,10 @@ MAX_SERIES = 3
 # 第三组用赭黄，和进度图的红色（关键工作）分开；黑白版用三级灰
 COLORS = (GREEN, NAVY, "#B07A12")
 GRAYS = ("#3C3C3C", "#8C8C8C", "#C8C8C8")
-BAR, GAP = 30, 26  # 每根条的高度、两类之间的空隙（像素）
+BAR, GAP = 38, 30  # 每根条的高度、两类之间的空隙（像素），一行放得下 44 像素的类别名
+# 图内字号按插进版心后的大小定（v1.1 第 6 步回归）：PNG 300 dpi，2000 像素约 16.9cm，正好一行版心宽，1 像素约
+# 0.24 磅。原来 22～28 像素，插进去只有 5～6.7 磅，刻度和数值比八号还小；现在最小 40 像素，约 9.6 磅，不小于小五
+LABEL_PX, TEXT_PX = 44, 40
 
 
 def number_text(value: float) -> str:
@@ -97,18 +101,18 @@ def nice_step(top: float) -> float:
 def draw_chart(chart: dict, font_path: Path, mono: bool) -> Drawing:
     categories, series = chart["categories"], chart["series"]
     colors = GRAYS if mono else COLORS
-    label_width = max(font(font_path, 28).getlength(item) for item in categories)
+    label_width = max(font(font_path, LABEL_PX).getlength(item) for item in categories)
     left = int(label_width) + 60
-    value_room = max(font(font_path, 24).getlength(number_text(value)) for entry in series
+    value_room = max(font(font_path, TEXT_PX).getlength(number_text(value)) for entry in series
                      for value in entry["values"]) + 30
     right = WIDTH - int(value_room) - 20
-    top = 120
+    top = 150
     band = BAR * len(series) + GAP
     bottom = top + band * len(categories)
-    height = max(450, bottom + 70)
+    height = max(450, bottom + 90)
     step = nice_step(max(value for entry in series for value in entry["values"]))
     ceiling = step * math.ceil(max(value for entry in series for value in entry["values"]) / step)
-    draw = Drawing(WIDTH, height, font(font_path, 24).getname()[0])
+    draw = Drawing(WIDTH, height, font(font_path, TEXT_PX).getname()[0])
 
     def x(value: float) -> float:
         return left + (right - left) * value / ceiling
@@ -117,26 +121,26 @@ def draw_chart(chart: dict, font_path: Path, mono: bool) -> Drawing:
         draw.text(px, py, words, font(font_path, size), fill, anchor, False, False)
 
     draw.element("title").text = chart["name"]
-    text(WIDTH - 30, 40, f"单位：{chart['unit']}", 24, MUTED, "rm")
+    text(WIDTH - 30, 45, f"单位：{chart['unit']}", TEXT_PX, MUTED, "rm")
     legend_x = left
     for entry, color in zip(series, colors) if len(series) > 1 else ():
-        draw.rectangle((legend_x, 70, legend_x + 36, 94), color)
-        text(legend_x + 46, 82, entry["name"], 24)
-        legend_x += 46 + font(font_path, 24).getlength(entry["name"]) + 50
+        draw.rectangle((legend_x, 82, legend_x + 44, 112), color)
+        text(legend_x + 56, 97, entry["name"], TEXT_PX)
+        legend_x += 56 + font(font_path, TEXT_PX).getlength(entry["name"]) + 60
     tick = 0.0
     while tick <= ceiling + step / 2:
         draw.line((x(tick), top - 10, x(tick), bottom), GRID if tick else BORDER, 2)
-        text(x(tick), bottom + 30, number_text(tick), 22, MUTED, "mm")
+        text(x(tick), bottom + 40, number_text(tick), TEXT_PX, MUTED, "mm")
         tick += step
     for row, category in enumerate(categories):
         y0 = top + row * band + GAP / 2
-        text(left - 20, y0 + BAR * len(series) / 2, category, 28, INK, "rm")
+        text(left - 20, y0 + BAR * len(series) / 2, category, LABEL_PX, INK, "rm")
         for index, (entry, color) in enumerate(zip(series, colors)):
             value = entry["values"][row]
             y1 = y0 + index * BAR
             if value > 0:
                 draw.rectangle((left, y1 + 3, x(value), y1 + BAR - 3), color)
-            text(x(value) + 12, y1 + BAR / 2, number_text(value), 24)
+            text(x(value) + 12, y1 + BAR / 2, number_text(value), TEXT_PX)
     draw.line((left, bottom, right, bottom), BORDER, 2)
     return draw
 

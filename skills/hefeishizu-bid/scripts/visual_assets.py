@@ -3,6 +3,10 @@
 INPUT: optional visual-assets.json, local images, review hashes and optional review-item number (alone: that item's
        required figures only; with with_unplanned: also the figures no other item's required job claims, for the
        single-item review draft).
+       Scene jobs may also carry the fields written for automatic generation (prompt, aspect, caption, purpose,
+       source_refs; v1.1): checked when present, older manifests without them still load.
+       For a 单黑色 project (locked format; unset follows 暗标) the CLI and colour_picture_issues() also refuse
+       colour pictures.
 OUTPUT: validated image records with optional standalone layout (compact, full-width, or landscape for a technical
         diagram that gets a page of its own turned sideways), required-job coverage, technical-diagram
         resolution warnings and build-dependency issues; CLI exits 1 on errors.
@@ -20,16 +24,66 @@ from zipfile import BadZipFile, ZipFile
 
 from PIL import Image, UnidentifiedImageError
 
+from docx_font_profiles import format_field_value, project_document_format
+
 KINDS = {"ai-illustration", "source-photo", "technical-diagram"}
 CHECKS = ("content", "safety", "identity", "legibility")
+# 场景图作业可选的画面比例（v1.1 自动出图）：横构图为主，正方形留给局部特写
+SCENE_ASPECTS = ("16:9", "3:2", "4:3", "1:1")
+# 场景图作业为自动出图另写的字段（v1.1）：有就查类型，老清单没有照常读
+JOB_TEXT_FIELDS = ("prompt", "caption", "purpose", "group")
 # 技术图（总平面图、进度横道图/网络图、节点详图等）清晰度建议下限（约 A4 版心 150 DPI），防模糊不可机读
 MIN_TECH_DIAGRAM_LONG = 900
 MIN_TECH_DIAGRAM_SHORT = 450
 TECH_CAPTION_RE = re.compile(r"总平面|平面布置|网络图|横道图|进度计划|进度图|节点详图|系统图|流程图")
 
 
+# 暗标单黑色：缩略后任一像素 RGB 三通道相差超过这个值算彩色（validate_docx_format 查成品内嵌图用同一个判断）
+COLOUR_TOLERANCE = 15
+
+
 def digest(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def picture_has_colour(picture: Image.Image) -> bool:
+    """灰度图（1/L/LA）直接算黑白；彩色模式的缩到 128 像素内逐点比三通道，接近灰色的照样算黑白。"""
+    if picture.mode in {"1", "L", "LA"}:
+        return False
+    rgb = picture.convert("RGB")
+    rgb.thumbnail((128, 128))
+    raw = rgb.tobytes()
+    return any(max(abs(raw[i] - raw[i + 1]), abs(raw[i + 1] - raw[i + 2]), abs(raw[i] - raw[i + 2]))
+               > COLOUR_TOLERANCE for i in range(0, len(raw), 3))
+
+
+def colour_picture_issues(assets: dict[Path, dict]) -> list[str]:
+    """单黑色项目在登记、逐项确认时就查彩色图，不等到阶段 6 成品校验才发现（v1.1）。"""
+    issues = []
+    for image_path, meta in assets.items():
+        try:
+            with Image.open(image_path) as picture:
+                coloured = picture_has_colour(picture)
+        except (OSError, UnidentifiedImageError):
+            continue  # 打不开的图在登记核对里另有报错
+        if coloured:
+            issues.append(f"项目格式为单黑色，图“{meta.get('caption') or image_path.name}”含彩色：场景图用 prepare_images.py "
+                          "转灰度，脚本绘制的图加 --monochrome 重出，重出后重新检查登记")
+    return issues
+
+
+def check_scene_job_fields(job: dict) -> None:
+    """自动出图另写的作业字段（v1.1）：写了就要写对，免得出图或登记到一半才报错。"""
+    label = job["id"]
+    for key in JOB_TEXT_FIELDS:
+        if key in job and (not isinstance(job[key], str) or not job[key].strip()):
+            raise ValueError(f"必需配图作业 {label} 的 {key} 须是非空文字")
+    if "aspect" in job and job["aspect"] not in SCENE_ASPECTS:
+        raise ValueError(f"必需配图作业 {label} 的画面比例只能是 {'、'.join(SCENE_ASPECTS)}")
+    refs = job.get("source_refs")
+    if "source_refs" in job and (not isinstance(refs, list) or not refs
+                                 or any(not isinstance(ref, str) or not ref.strip() for ref in refs)):
+        raise ValueError(f"必需配图作业 {label} 的 source_refs 须是非空的依据编号列表")
 
 
 def load_visual_assets(path: Path, *, item_no: int | None = None, with_unplanned: bool = False) -> dict[Path, dict]:
@@ -57,6 +111,7 @@ def load_visual_assets(path: Path, *, item_no: int | None = None, with_unplanned
             raise ValueError(f"必需配图作业编号重复或类型无效：{job['id']}")
         if "item" in job and (type(job["item"]) is not int or job["item"] < 1):
             raise ValueError(f"必需配图的评审项序号须为正整数：{job['id']}")
+        check_scene_job_fields(job)
         planned[job["id"]] = job
     if item_no is not None:
         # 逐项写作时只核对本项已登记的必需图，后续评审项可尚未完成。
@@ -102,8 +157,11 @@ def load_visual_assets(path: Path, *, item_no: int | None = None, with_unplanned
             raise ValueError(f"图片在检查后发生变化，须重新检查：{label}")
         if not isinstance(review.get("note"), str) or not review["note"].strip():
             raise ValueError(f"图片缺少检查说明：{label}")
+        if "group" in item and (not isinstance(item["group"], str) or not item["group"].strip()):
+            raise ValueError(f"组图题须为非空文字：{label}")
         if item["kind"] == "ai-illustration":
-            if "示意" not in item["caption"]:
+            # 组图里每张只写短图名，“示意”写在整组的组图题上也算（2026-12-16 用户定 B）
+            if "示意" not in item["caption"] + item.get("group", ""):
                 raise ValueError(f"生成图片图题须明确为示意：{label}")
             generation = item.get("generation") or {}
             if not isinstance(generation, dict) or any(not isinstance(generation.get(k), str) or not generation[k].strip()
@@ -202,6 +260,16 @@ def technical_diagram_warnings(assets_or_sources: dict[Path, dict] | list[dict])
     return warnings
 
 
+def single_black_manifest(manifest: Path) -> bool:
+    """清单所在项目锁定的格式是单黑色就查彩色（单黑色不设时随暗标，2026-12-16 用户定）；不在项目里或格式没确认的
+    不查（成品校验照样会查）。"""
+    try:
+        record = project_document_format(manifest)
+    except ValueError:
+        return False
+    return bool(record and format_field_value(record, "single_black"))
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="检查图文清单及图片审查记录；不探测当前 Agent 的工具。")
     parser.add_argument("manifest", type=Path)
@@ -210,6 +278,10 @@ def main() -> int:
         assets = load_visual_assets(args.manifest)
     except (OSError, ValueError, TypeError) as exc:
         print(f"图片检查失败：{exc}")
+        return 1
+    colour_issues = colour_picture_issues(assets) if single_black_manifest(args.manifest) else []
+    if colour_issues:
+        print("图片检查失败：" + "；".join(colour_issues))
         return 1
     warnings = technical_diagram_warnings(assets)
     payload = {"assets": len(assets), "status": "passed"}

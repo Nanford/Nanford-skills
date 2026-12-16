@@ -4,8 +4,9 @@
   * 格式取自 hefeishizu-bid 的格式记录：样式按级别核对字体、西文字体、字号、加粗，
     行距按倍数、固定值、最小值核对；
   * 项目格式未确认或有变更待确认时直接判不通过（格式锁，见 format_state）；
-  * 暗标模式：页眉页脚不得有任何文字、域或图片，正文不得有页码域；同时核查单黑色要求
-    （无彩色框线、无底纹填充、无彩色文字/超链接、无彩色位图图片）；
+  * 暗标模式：页眉页脚不得有任何文字、域或图片，正文不得有页码域；
+  * 单黑色（格式字段，不设时随暗标，2026-12-16 用户定）：无彩色框线、无底纹填充、无彩色文字/超链接、
+    无彩色位图图片；
   * 嵌入图在固定值行距下会被裁切的，判阻断（docx_effective_format.check_inline_images）；
   * 命令行用 --preset/--set 指定独立文件的格式，取代原来的 --font-profile；
   * 样式按样式名识别（docx_effective_format.style_roles）：中文版 Word 另存后样式 ID
@@ -45,6 +46,7 @@ from docx_font_profiles import (
     latin_font_for,
     load_catalog,
     parse_assignment,
+    format_field_value,
     preset_format,
     resolve_document_format,
 )
@@ -273,9 +275,11 @@ def header_footer_members(package: zipfile.ZipFile) -> list[str]:
 
 
 def _blind_media_color_issues(package: zipfile.ZipFile, issues: list[dict]) -> None:
-    """暗标通知单黑色口径：检查嵌入位图是否含彩色像素；灰度图（1/L/LA）直接放行。"""
+    """单黑色：检查嵌入位图是否含彩色像素；灰度图（1/L/LA）直接放行。"""
     try:
         from PIL import Image
+
+        from visual_assets import picture_has_colour  # 和登记时查彩色用同一个判断
     except ImportError:
         return
     for name in sorted(package.namelist()):
@@ -283,22 +287,16 @@ def _blind_media_color_issues(package: zipfile.ZipFile, issues: list[dict]) -> N
             continue
         try:
             with Image.open(io.BytesIO(package.read(name))) as img:
-                if img.mode in {"1", "L", "LA"}:
-                    continue
-                rgb = img.convert("RGB")
-                rgb.thumbnail((128, 128))
-                raw = rgb.tobytes()
-                if any(max(abs(raw[i] - raw[i + 1]), abs(raw[i + 1] - raw[i + 2]), abs(raw[i] - raw[i + 2])) > 15
-                       for i in range(0, len(raw), 3)):
+                if picture_has_colour(img):
                     issue(issues, "blocker",
-                          f"暗标模式嵌入图片含彩色内容，须转为黑白或灰度图（进度图请加 --monochrome）：{Path(name).name}",
+                          f"格式为单黑色，嵌入图片含彩色内容，须转为黑白或灰度图（进度图请加 --monochrome）：{Path(name).name}",
                           name)
         except Exception:
             continue
 
 
 def check_blind_mode(package: zipfile.ZipFile, document_root: ElementTree.Element, issues: list[dict]) -> None:
-    """暗标：不设页眉、页脚、页码（导则 3.7、暗标通知；决策 2A），且全篇单黑色无彩色框线底纹图片。"""
+    """暗标：不设页眉、页脚、页码（导则 3.7、暗标通知；决策 2A）。单黑色另由 check_single_black 查。"""
     for member in header_footer_members(package):
         root = read_member(package, member)
         if root is None:
@@ -309,13 +307,22 @@ def check_blind_mode(package: zipfile.ZipFile, document_root: ElementTree.Elemen
             issue(issues, "blocker", "暗标模式页眉页脚不得有域（页码等）", member)
         if any(True for _ in root.iter(f"{W}drawing")) or any(True for _ in root.iter(f"{W}pict")):
             issue(issues, "blocker", "暗标模式页眉页脚不得有图片或标志", member)
-    if any("PAGE" in instruction.upper() for instruction in field_instructions(document_root)):
-        issue(issues, "blocker", "暗标模式正文不得有页码域", "document.xml")
+    instructions = field_instructions(document_root)
+    if any("PAGE" in instruction.upper() for instruction in instructions):
+        issue(issues, "blocker", "暗标模式正文不得有页码域（目录带页码也算，目录域要加 \\n，重新出稿）", "document.xml")
+    # 目录域没加 \n 的，更新目录后每条都会带页码；还没更新时就拦下，不等到 --final（v1.1 第 6 步回归）
+    if any(re.match(r"\s*TOC\b", instruction) and not re.search(r"\\n\b", instruction) for instruction in instructions):
+        issue(issues, "blocker", "暗标模式目录不得带页码：目录域缺 \\n 开关，用当前版本重新出稿", "document.xml")
+
+
+def check_single_black(package: zipfile.ZipFile, document_root: ElementTree.Element, issues: list[dict]) -> None:
+    """单黑色：框线、底纹、文字、超链接和图片都是黑白。原来随暗标一律查，2026-12-16 用户定改成格式字段：招标文件
+    写了的是要求，没写的由用户选，不设时随暗标。"""
     for shd in document_root.iter(f"{W}shd"):
         val = (shd.get(f"{W}val") or "").lower()
         fill = (shd.get(f"{W}fill") or "").upper()
         if val not in {"nil", "none"} and fill not in {"", "AUTO", "FFFFFF"}:
-            issue(issues, "blocker", f"暗标模式不得使用底纹填充（#{fill}）", "document.xml")
+            issue(issues, "blocker", f"格式为单黑色，不得使用底纹填充（#{fill}）", "document.xml")
             break
     found_border = None
     for parent_tag in (f"{W}pBdr", f"{W}tblBorders", f"{W}tcBorders"):
@@ -331,11 +338,11 @@ def check_blind_mode(package: zipfile.ZipFile, document_root: ElementTree.Elemen
         if found_border:
             break
     if found_border:
-        issue(issues, "blocker", f"暗标模式框线须为单黑色，检测到 #{found_border}", "document.xml")
+        issue(issues, "blocker", f"格式为单黑色，框线须为单黑色，检测到 #{found_border}", "document.xml")
     for color_node in document_root.iter(f"{W}color"):
         val = (color_node.get(f"{W}val") or "").upper()
         if val not in {"", "AUTO", "000000"}:
-            issue(issues, "blocker", f"暗标模式正文与超链接文字须为单黑色，检测到 #{val}", "document.xml")
+            issue(issues, "blocker", f"格式为单黑色，正文与超链接文字须为单黑色，检测到 #{val}", "document.xml")
             break
     _blind_media_color_issues(package, issues)
 
@@ -405,6 +412,8 @@ def check_package_format(package: zipfile.ZipFile, config: dict, issues: list[di
         check_blind_mode(package, document, issues)
     else:
         check_header_footer(package, issues, config)
+    if format_field_value(config, "single_black"):
+        check_single_black(package, document, issues)
     for member in package.namelist():
         if not re.fullmatch(r"word/(?:document|header\d+|footer\d+|footnotes|endnotes)\.xml", member):
             continue

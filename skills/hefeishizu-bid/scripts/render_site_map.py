@@ -4,16 +4,21 @@ INPUT: a map JSON (schema hfsz-site-map/1: base from a drawing PDF page or an im
        fractions; base_source naming the drawing and page; numbered points with status 现状 or 拟设 and source_refs;
        optional routes, zones (each may give label [x, y] for where its name goes) and north arrow), paths
        resolved against the JSON's folder; pypdfium2 (optional package) only when the base is a PDF page; Pillow;
-       the font helpers of render_schedule.py; --monochrome for 暗标 or black-and-white tenders.
+       the font helpers of render_schedule.py; --monochrome for 暗标 or black-and-white tenders; optional --width-cm
+       (and --max-height-cm, --min-pt) giving the size the picture will be inserted at.
 OUTPUT: <name>.png (300 dpi): the base lightened, masked areas blanked, zones, routes with arrowheads, numbered point
         markers, a north arrow and a legend panel listing every point and only the statuses used (all gray with
         --monochrome); <name>.md, a Markdown table of the same points (编号、名称、性质、面积、说明) for the
-        临时设施或临时用地表 next to the figure; a JSON summary on stdout.
+        临时设施或临时用地表 next to the figure; a JSON summary on stdout (with --width-cm also printed_pt, the size of
+        the smallest text once inserted; below --min-pt nothing is written).
 POS: deterministic stage-5 drawing tool (长篇对照复盘 2026-12-09, 用户定底图 A). A 200 页成品的规划底图是在会话里
      临时画的，设施只写在图下的文字里，图上没有落点。This script only draws what the JSON says: the writer reads
      each position off the drawing, cites the fact or drawing it comes from (R7), and marks planned positions 拟设
      (drawn as circles, existing ones as squares). Masks blank the title block and designer's names before use
-     (visual-layout.md); the areas in the table are the ones the 临时用地表 must repeat.
+     (visual-layout.md); the areas in the table are the ones the 临时用地表 must repeat. Text and the legend panel
+     scale with the base's long side, not with the width the picture is inserted at, so a map narrowed to a portrait
+     column can print its smallest text well under 9 pt (v1.1 回归 2026-12-16: a site plan inside a framed section);
+     --width-cm checks the printed size before anything is written and points to a landscape page.
 """
 
 from __future__ import annotations
@@ -36,6 +41,10 @@ MIN_BASE_SIDE = 900  # 与技术图清晰度下限一致（visual_assets.py）
 TARGET_LONG_SIDE = 2400  # PDF 页按裁切后长边约 2400 像素渲染，最高 600 dpi
 MAX_PDF_DPI = 600
 FADE = 0.35  # 底图掺白的比例，让标注压得住底图的线条
+# 字号按底图长边 1000 像素计。图例各行、底部“底图：……”和点位编号是图上最小的字，三者一样大：原来分别是 20、16 和
+# 17（图例里再缩到 0.8 倍），v1.1 回归的总平面图排横向整页时“底图”一行只有 8 磅、图例编号不到 7 磅
+LEGEND_TEXT = SOURCE_TEXT = MARKER_TEXT = 20
+DEFAULT_MIN_PT, FLOOR_PT, MAX_PT = 9.0, 5.0, 14.0  # 与流程图一致：默认小五，可放宽到八号，最高四号
 ROUTE_COLORS = ("#C55A11", "#7030A0", "#2E75B6", "#BF9000")
 ZONE_COLORS = ("#2F6B3A", "#1F4E79", "#B07A12", "#7F7F7F")
 PYPDFIUM_HINT = ('从 PDF 取底图要装 pypdfium2：python -m pip install "pypdfium2>=4.0"；'
@@ -223,8 +232,11 @@ class MapCanvas:
     def size(self, value: float) -> float:
         return value * self.unit
 
+    def text_px(self, value: float) -> int:
+        return max(14, round(self.size(value)))
+
     def font(self, value: float):
-        return font(self.font_path, max(14, round(self.size(value))))
+        return font(self.font_path, self.text_px(value))
 
     def xy(self, point: tuple[float, float]) -> tuple[float, float]:
         return point[0] * self.base_size[0], point[1] * self.base_size[1]
@@ -253,16 +265,16 @@ class MapCanvas:
         self.draw.polygon([(x2, y2), (x2 - length * math.cos(angle - 0.4), y2 - length * math.sin(angle - 0.4)),
                            (x2 - length * math.cos(angle + 0.4), y2 - length * math.sin(angle + 0.4))], fill=color)
 
-    def marker(self, at: tuple[float, float], status: str, label: str, scale: float = 1.0) -> None:
+    def marker(self, at: tuple[float, float], status: str, label: str) -> None:
         """现状画方块，拟设画圆；编号写在里面。"""
         x, y = at
-        radius = self.size(15) * scale
+        radius = self.size(15)
         box = (x - radius, y - radius, x + radius, y + radius)
         if status == "现状":
             self.draw.rectangle(box, fill=NAVY, outline=WHITE, width=max(1, round(self.size(2))))
         else:
             self.draw.ellipse(box, fill=GREEN, outline=WHITE, width=max(1, round(self.size(2))))
-        self.draw.text((x, y), label, font=self.font(17 * scale), fill=WHITE, anchor="mm")
+        self.draw.text((x, y), label, font=self.font(MARKER_TEXT), fill=WHITE, anchor="mm")
 
     def north(self, north: dict) -> None:
         x, y = self.xy(north["at"])
@@ -297,8 +309,8 @@ def legend_width(plan: dict, font_path: Path) -> float:
     """图例最长一行在长边 1000 像素时的宽度；字号和 legend() 一致，按比例放大。"""
     rows = [*(STATUS_LABELS[status] for status in statuses_in(plan)), *(route["name"] for route in plan["routes"]),
             *(zone["name"] for zone in plan["zones"]), *map(point_label, plan["points"])]
-    widest = max(font(font_path, 20).getlength(row) for row in rows)
-    return max(widest, font(font_path, 16).getlength(f"底图：{plan['source']}") - 40)
+    widest = max(font(font_path, LEGEND_TEXT).getlength(row) for row in rows)
+    return max(widest, font(font_path, SOURCE_TEXT).getlength(f"底图：{plan['source']}") - 40)
 
 
 def legend(canvas: MapCanvas, plan: dict) -> None:
@@ -306,29 +318,31 @@ def legend(canvas: MapCanvas, plan: dict) -> None:
     canvas.text((x, y), "图例", 26, INK, "lm", halo=False)
     y += step
     for status in statuses_in(plan):
-        canvas.marker((x + canvas.size(15), y), status, "", 0.8)
-        canvas.text((x + canvas.size(40), y), STATUS_LABELS[status], 20, INK, "lm", halo=False)
+        canvas.marker((x + canvas.size(15), y), status, "")
+        canvas.text((x + canvas.size(40), y), STATUS_LABELS[status], LEGEND_TEXT, INK, "lm", halo=False)
         y += step
     for index, route in enumerate(plan["routes"]):
         color = ROUTE_COLORS[index]
         canvas.draw.line([(x, y), (x + canvas.size(32), y)], fill=color, width=max(3, round(canvas.size(5))))
-        canvas.text((x + canvas.size(40), y), route["name"], 20, INK, "lm", halo=False)
+        canvas.text((x + canvas.size(40), y), route["name"], LEGEND_TEXT, INK, "lm", halo=False)
         y += step
     for index, zone in enumerate(plan["zones"]):
         color = ZONE_COLORS[index % len(ZONE_COLORS)]
         canvas.draw.rectangle((x, y - canvas.size(10), x + canvas.size(32), y + canvas.size(10)), outline=color,
                               width=max(2, round(canvas.size(3))))
-        canvas.text((x + canvas.size(40), y), zone["name"], 20, INK, "lm", halo=False)
+        canvas.text((x + canvas.size(40), y), zone["name"], LEGEND_TEXT, INK, "lm", halo=False)
         y += step
     y += step / 2
     for point in plan["points"]:
-        canvas.marker((x + canvas.size(15), y), point["status"], str(point["no"]), 0.8)
-        canvas.text((x + canvas.size(40), y), point_label(point), 20, INK, "lm", halo=False)
+        canvas.marker((x + canvas.size(15), y), point["status"], str(point["no"]))
+        canvas.text((x + canvas.size(40), y), point_label(point), LEGEND_TEXT, INK, "lm", halo=False)
         y += step
-    canvas.text((x, canvas.image.size[1] - canvas.size(30)), f"底图：{plan['source']}", 16, MUTED, "lm", halo=False)
+    canvas.text((x, canvas.image.size[1] - canvas.size(30)), f"底图：{plan['source']}", SOURCE_TEXT, MUTED, "lm",
+                halo=False)
 
 
-def draw_map(plan: dict, base: Image.Image, font_path: Path) -> Image.Image:
+def draw_map(plan: dict, base: Image.Image, font_path: Path) -> tuple[Image.Image, int]:
+    """画好的图和图上最小一行字的像素高（字号），给 printed_pt 算插进施组后多大。"""
     rows = 1 + len(statuses_in(plan)) + len(plan["routes"]) + len(plan["zones"]) + len(plan["points"])
     canvas = MapCanvas(base, font_path, rows, legend_width(plan, font_path))
     for index, zone in enumerate(plan["zones"]):
@@ -340,7 +354,30 @@ def draw_map(plan: dict, base: Image.Image, font_path: Path) -> Image.Image:
     if plan["north"]:
         canvas.north(plan["north"])
     legend(canvas, plan)
-    return canvas.image
+    return canvas.image, canvas.text_px(min(LEGEND_TEXT, SOURCE_TEXT, MARKER_TEXT))
+
+
+def printed_pt(size: tuple[int, int], text_px: int, width_cm: float, max_height_cm: float | None) -> float:
+    """图按插入宽度等比缩放、高超了再缩时，最小一行字印出来多大（磅）。"""
+    cm_per_px = width_cm / size[0]
+    if max_height_cm and size[1] * cm_per_px > max_height_cm:
+        cm_per_px = max_height_cm / size[1]
+    return text_px * cm_per_px / 2.54 * 72
+
+
+def check_printed(size: tuple[int, int], text_px: int, width_cm: float, max_height_cm: float | None,
+                  min_pt: float) -> float:
+    """插进施组后最小的字低于 min_pt 就不出图：图例栏和字号随底图长边走，竖排窄版心里会缩得看不清。"""
+    if not FLOOR_PT <= min_pt <= MAX_PT:
+        raise ValueError(f"--min-pt 要在 {FLOOR_PT:g}～{MAX_PT:g} 磅之间（八号至四号）")
+    if width_cm <= 0 or (max_height_cm is not None and max_height_cm <= 0):
+        raise ValueError("--width-cm、--max-height-cm 要大于 0")
+    size_pt = printed_pt(size, text_px, width_cm, max_height_cm)
+    if size_pt < min_pt:
+        raise ValueError(f"插到宽 {width_cm:g} 厘米时图上最小的字只有 {size_pt:.1f} 磅，低于 {min_pt:g} 磅：排横向整页"
+                         "（图文清单写 layout: landscape，再按横向版心宽给 --width-cm 核对），或把 crop 裁小到工点，"
+                         "不缩正文")
+    return size_pt
 
 
 def table_markdown(plan: dict) -> str:
@@ -355,9 +392,13 @@ def table_markdown(plan: dict) -> str:
     return "\n".join(lines) + "\n"
 
 
-def render(map_path: Path, output_dir: Path, font_path: Path | None, monochrome: bool = False) -> dict:
+def render(map_path: Path, output_dir: Path, font_path: Path | None, monochrome: bool = False, *,
+           width_cm: float | None = None, max_height_cm: float | None = None,
+           min_pt: float = DEFAULT_MIN_PT) -> dict:
     plan = check_map(json.loads(map_path.read_text(encoding="utf-8")))
-    image = draw_map(plan, load_base(plan, map_path.parent), find_font(font_path))
+    image, text_px = draw_map(plan, load_base(plan, map_path.parent), find_font(font_path))
+    # 先核字号再写文件：不合格的图不落盘，免得登记进图文清单
+    size_pt = None if width_cm is None else check_printed(image.size, text_px, width_cm, max_height_cm, min_pt)
     if monochrome:  # 暗标或要求黑白：整张转灰度；现状、拟设靠方块和圆区分，不靠颜色
         image = image.convert("L").convert("RGB")
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -375,12 +416,15 @@ def render(map_path: Path, output_dir: Path, font_path: Path | None, monochrome:
             path.unlink(missing_ok=True)
         raise
     refs = list(dict.fromkeys(ref for entry in (*plan["points"], *plan["routes"]) for ref in entry["refs"]))
-    return {"png": str(png.resolve()), "table": str(table.resolve()),
-            "png_sha256": hashlib.sha256(png.read_bytes()).hexdigest(), "size": list(image.size),
-            "points": len(plan["points"]), "planned": sum(point["status"] == "拟设" for point in plan["points"]),
-            "area_m2": sum(point["area"] or 0 for point in plan["points"]), "source_refs": refs,
-            "note": "图登记为 technical-diagram，source_refs 照抄；逐张看图签、署名遮干净没有；"
-                    "表里的面积和临时用地表、正文一致；点位改了另出新版"}
+    summary = {"png": str(png.resolve()), "table": str(table.resolve()),
+               "png_sha256": hashlib.sha256(png.read_bytes()).hexdigest(), "size": list(image.size),
+               "points": len(plan["points"]), "planned": sum(point["status"] == "拟设" for point in plan["points"]),
+               "area_m2": sum(point["area"] or 0 for point in plan["points"]), "source_refs": refs,
+               "note": "图登记为 technical-diagram，source_refs 照抄；逐张看图签、署名遮干净没有；"
+                       "表里的面积和临时用地表、正文一致；点位改了另出新版；插到多宽先用 --width-cm 核对字号"}
+    if size_pt is not None:
+        summary["printed_pt"] = round(size_pt, 1)
+    return summary
 
 
 def main() -> int:
@@ -389,9 +433,16 @@ def main() -> int:
     parser.add_argument("--output-dir", type=Path, required=True, help="PNG 和点位表的存放目录")
     parser.add_argument("--font", type=Path, help="宋体或兼容中文字体文件")
     parser.add_argument("--monochrome", action="store_true", help="招标文件要求黑白或暗标时用灰度")
+    parser.add_argument("--width-cm", type=float, help="插进施组的宽度（厘米）：给了就核对图上最小的字印出来多大")
+    parser.add_argument("--max-height-cm", type=float, help="插图最大高度（厘米），高超了等比缩，和 --width-cm 一起用")
+    parser.add_argument("--min-pt", type=float, default=DEFAULT_MIN_PT,
+                        help="给 --width-cm 时图上最小的字不低于几磅，默认 9（小五），可放宽到 5")
     args = parser.parse_args()
+    if args.max_height_cm is not None and args.width_cm is None:
+        parser.exit(1, "底图标注失败：--max-height-cm 要和 --width-cm 一起给。\n")
     try:
-        result = render(args.map, args.output_dir, args.font, args.monochrome)
+        result = render(args.map, args.output_dir, args.font, args.monochrome, width_cm=args.width_cm,
+                        max_height_cm=args.max_height_cm, min_pt=args.min_pt)
     except FileExistsError:
         parser.exit(1, "底图标注失败：目标已有同名文件，请换新目录或改 name 另出新版。\n")
     except (OSError, ValueError, json.JSONDecodeError) as exc:

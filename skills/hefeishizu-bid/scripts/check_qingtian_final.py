@@ -15,7 +15,8 @@ POS: orchestrator of stage 7 (design v1 §9 第 4b-2 步，选项 A), next to ch
      format check on the current file, so Word save → property clean → check can only happen in that order; the
      embedded pictures and the body text against the build report, so text edited in Word or WPS after the build
      blocks: the gates read the drafts, and a real project's finished file was edited in 46 paragraphs after the
-     build); B1 on
+     build; the build's sources against the drafts confirmed now, so a draft re-confirmed after the build blocks
+     here and not only at --confirm-b12 / --complete 7); B1 on
      the finished file's 一级标题 (catches headings edited, dropped or moved in Word; the builder gives the cover
      and TOC title their own styles, so only item headings are Heading 1); B2/W5 (a stored count of the same
      sha256 is reused, so a manual or PDF count is never overwritten by another failing automatic count); B6, B5
@@ -175,6 +176,24 @@ def body_text_hits(docx: Path) -> list[dict]:
     return [hit("B3", "body|text", message, fixed=True) for message in issues]
 
 
+def source_hits(project_dir: Path, docx: Path) -> list[dict]:
+    """成品是不是按现在确认的中间稿出的：出稿后又改了中间稿、重新确认过的，门禁查的是新稿，计页和 B3 查的是旧成品，
+    报告会把两份稿子的结果混在一起。原来只在确认 B12 和完成阶段 7 时才拦（v1.1 第 6 步回归）。"""
+    from final_gate import source_issues  # 晚导入：final_gate 顶层导入了本模块
+    report_path = docx.with_suffix(".build-report.json")
+    if not report_path.is_file():
+        return []
+    try:
+        sources = load_json(report_path, "构建报告").get("sources")
+    except (OSError, ValueError, TypeError):
+        return []  # 构建报告读不了，visual_build_hits 已经报了
+    if not isinstance(sources, list):
+        return []  # 第 4b-2 步之前出的稿，阶段 6 的条件会要求重新出稿
+    _, state = load_project(project_dir)
+    return [hit("B3", f"source|{message}", message, fixed=True)
+            for message in source_issues(project_dir, state, sources)]
+
+
 def finished_hits(project_dir: Path, docx: Path, inputs: dict, *, prefer: str = "auto", counter: Counter | None = None,
                   write_files: bool = False) -> tuple[list[dict], dict]:
     """成品上的全部命中（已补编号和级别，第 0 项＝整份）和计页、格式校验的摘要。"""
@@ -182,7 +201,7 @@ def finished_hits(project_dir: Path, docx: Path, inputs: dict, *, prefer: str = 
     pages = page_result(project_dir, docx, inputs["rule_card"], prefer, counter)
     raw = format_hits + b1_final_hits(finished_headings(docx), matrix_items(inputs)) + pages["hits"]
     raw += project_scan(project_dir, docx)["hits"] + backup_hits(docx)
-    raw += visual_build_hits(docx) + body_text_hits(docx)
+    raw += visual_build_hits(docx) + body_text_hits(docx) + source_hits(project_dir, docx)
     hits = [{**entry, "place": FINISHED_PLACE} for entry in finalize(raw, 0, track_of(inputs))]
     # 体积只提示、不进门禁（长篇第 4 步，用户定招标文件写了上传上限才比对）
     return hits, {"format": format_summary, "page_count": pages["record"], "page_notes": pages["notes"],

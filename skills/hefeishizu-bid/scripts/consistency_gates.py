@@ -8,7 +8,8 @@ INPUT: item drafts (Markdown text) and the confirmed response matrix; the rule c
        durations); text helpers from text_gates.
 OUTPUT: hit lists [{gate, match, message}]; heading_issues() (the per-item B1 check, also used by
         writing_gate); b1_hits(), b4_schedule_plan_hits(), and b9_landing_hits() for a full run; b9_manual()
-        for clauses with no value to compare; code_sequence_hits(), unit_object_hits() and
+        for clauses with no value to compare and for format clauses (format: true, checked by the locked format
+        and the stage-6 validator, not in the text); code_sequence_hits(), unit_object_hits() and
         parameter_conflict_hits() (part of b4_hits, also used by self_score's PDF audit); w14_hits()
         (the W14 weather/environment hint on the schedule plan and, given the drafts, on the body text's
         measures: each registered factor needs a paragraph with its months and trigger threshold, run with the
@@ -22,7 +23,8 @@ POS: card-comparison layer of the step-4 gates (design v1 §9 第 4a 步). Patte
      matched narrowly because it cannot be dismissed. B9 checks clauses that carry a value (number＋unit,
      or a short standard after a colon) and every keyword a clause lists (招标指定 clauses such as the
      tender's 重点难点 are checked by keywords only); clauses with neither, like a format clause, stay
-     landed by the matrix and are listed for the stage-7 manual check (B12). Phase-by-phase breakdown
+     landed by the matrix and are listed for the stage-7 manual check (B12). A clause whose text carries a
+     price term (“未出现投标报价”) is left to B13: quoting it would trip B13. Phase-by-phase breakdown
      tables are skipped for resource counts, while table total-duration/date cells, summary/total rows,
      non-phased resource-total tables and machinery model codes across prose and tables are checked by B4;
      a 合计 row is added up column by column, phase and period columns of people and machine tables included.
@@ -38,10 +40,10 @@ from datetime import date, timedelta
 from pathlib import Path
 
 from build_response_docx import TABLE_CELL_BREAK
-from project_cards import TECH_SCOPE, TENDER_SPECIFIED, clause_keywords, scoped_clauses
+from project_cards import TECH_SCOPE, clause_keywords, clause_values_in_text, is_format_clause, scoped_clauses
 from response_matrix import COVERAGE_ASPECTS, item_file, item_heading
 from schedule_plan import load_plan
-from text_gates import body_lines, fact_used, hit, number_tokens, visible_lines
+from text_gates import PRICE_TERM, body_lines, fact_used, hit, number_tokens, visible_lines
 
 SCHEDULE_PLAN_FILE = "analysis/schedule-plan.json"
 
@@ -167,6 +169,10 @@ MEASURE_WINDOW_RE = re.compile(r"\d{1,2}\s*(?:[–~\-—至～、]\s*\d{1,2}\s*)
 DATE_AFTER = re.compile(r"(开工|竣工)(?:日期|时间)?[^。；;\n]{0,6}?(\d{4})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日")
 DATE_BEFORE = re.compile(r"(\d{4})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日\s*(?:正式|计划)?(开工|竣工)")
 CLAUSE_VALUE = re.compile(r"^\s*([^：:]{2,8})[：:]\s*([^：:]{1,30}?)[。；;]?\s*$")
+# 前附表条款抄进规则卡时带着条款号和勾选框（“1.11.1分包：☑不允许”）：条款号 B8 不许写进正文，勾选框不是字，
+# 比对前都去掉，只要正文有一句同时写到“分包”和“不允许”（v1.1 第 6 步回归）
+CLAUSE_NUMBER = re.compile(r"^\s*\d+(?:\.\d+)*\s*")
+CHECKBOX_MARKS = re.compile("[☑☒■□☐\uf052\uf0fe\uf0a3]")
 DRAFT_NAME = re.compile(r"^(?!00-)\d{2}-")
 ASPECT_WORDS = {"实施": ("施工方法", "施工工艺", "工艺流程", "施工顺序", "施工流程", "施工方案", "做法"),
                 "进度": ("进度", "工期", "节点", "横道图", "网络图"),
@@ -242,7 +248,8 @@ def resource_count_hits(text: str, resource_card: dict | None) -> list[dict]:
     hits = []
     for name, expected, units, ceiling in card_counts(resource_card):
         for alias in aliases(name):
-            for value, unit, _ in counts_after(alias, text, units, r"[^，,。；;：:\n|]{0,12}?"):
+            # 名称和数量之间有“每”的是配置标准（“潜水泵按每个片区两台”），不是总数（v1.1 第 6 步回归）
+            for value, unit, _ in counts_after(alias, text, units, r"[^，,。；;：:\n|每]{0,12}?"):
                 if (value > expected) if ceiling else (value != expected):
                     rule = "超过资源卡的高峰人数" if ceiling else "与资源卡不一致"
                     hits.append(hit("B4", f"{alias}|{value}|{expected}",
@@ -1154,19 +1161,24 @@ def clause_value(text: str) -> tuple[list[tuple[str, str]], tuple[str, str] | No
     if numbers:
         return numbers, None
     m = CLAUSE_VALUE.match(text)
-    return [], ((m.group(1).strip(), m.group(2).strip()) if m and not re.search(r"\d", m.group(2)) else None)
+    if not m or re.search(r"\d", m.group(2)):
+        return [], None
+    key, value = CLAUSE_NUMBER.sub("", m.group(1)).strip(), CHECKBOX_MARKS.sub("", m.group(2)).strip()
+    return [], ((key, value) if key and value else None)
 
 
 def b9_hits(text: str, clauses: list[dict]) -> list[dict]:
     """落在本项的★条款和实质性要求，正文里写出条款原文的值（R5）；登记了关键词的，每个关键词都要写到。
-    招标指定的内容（重点难点、危大清单）只按关键词核对：原文里的序号、运距这类数字不是要照抄的值。不能放行。"""
+    招标指定的内容（重点难点、危大清单）只按关键词核对：原文里的序号、运距这类数字不是要照抄的值。格式条款
+    （format: true）的纸张、行距、页边距、字号由锁定格式和版式校验核对，也只按关键词。不出现报价的条款（含报价
+    用语，price_clause）不要求照抄：照抄就写出了“投标报价”，B13 阻断；它由 B13 扫描核对。不能放行。"""
     visible = "\n".join(visible_lines(text))
     draft_numbers, hits = set(number_tokens(visible)), []
     for clause in clauses:
         label = f"{clause.get('id')}“{str(clause.get('text') or '')[:30]}”"
         hits += [hit("B9", f"{clause.get('id')}|{word}", f"{label}要求写到的“{word}”在本项正文里没有：照招标文件的叫法写（R5、R15）")
-                 for word in clause_keywords(clause) if word not in visible]
-        if clause.get("type") == TENDER_SPECIFIED:
+                 for word in clause_keywords(clause) if word not in visible and not PRICE_TERM.search(word)]
+        if not clause_values_in_text(clause) or price_clause(clause):
             continue
         numbers, phrase = clause_value(str(clause.get("text") or ""))
         hits += [hit("B9", f"{clause.get('id')}|{number}{unit}", f"{label}的“{number}{unit}”在本项正文里没有：照条款原文写（R5）")
@@ -1178,10 +1190,24 @@ def b9_hits(text: str, clauses: list[dict]) -> list[dict]:
     return hits
 
 
+def price_clause(clause: dict) -> bool:
+    """条款原文带报价用语的（“未出现投标报价：商务及技术文件中未出现有关投标报价的内容”）。B9 要求照抄条款原文，
+    B13 又不许正文出现报价用语，两条门禁互相卡死（v1.1 第 6 步回归）；这类条款交给 B13 核对。"""
+    return bool(PRICE_TERM.search(str(clause.get("text") or "")))
+
+
 def b9_manual(clauses: list[dict]) -> list[str]:
-    return [f"{clause.get('id')}“{str(clause.get('text') or '')[:30]}”没有可比对的数值或标准：落点由阶段 7 人工核对（B12）"
-            for clause in clauses
-            if not clause_keywords(clause) and clause_value(str(clause.get("text") or "")) == ([], None)]
+    """正文里比对不了的条款：没有数值、标准和关键词的留给阶段 7 人工核对；格式条款、不出现报价的条款说明去哪里核对。"""
+    lines = []
+    for clause in clauses:
+        label = f"{clause.get('id')}“{str(clause.get('text') or '')[:30]}”"
+        if is_format_clause(clause):
+            lines.append(f"{label}是格式条款：版面数值不在正文里比对，由锁定格式和阶段 6 版式校验核对")
+        elif price_clause(clause):
+            lines.append(f"{label}是不出现报价的要求：正文不照抄（照抄就有报价用语），由 B13 扫描报价用语和金额核对")
+        elif not clause_keywords(clause) and clause_value(str(clause.get("text") or "")) == ([], None):
+            lines.append(f"{label}没有可比对的数值或标准：落点由阶段 7 人工核对（B12）")
+    return lines
 
 
 def b9_landing_hits(rule_card: dict, items: dict[int, dict]) -> list[dict]:

@@ -29,6 +29,8 @@ NS = {"w": W[1:-1]}
 HEADING_TIERS = {"Heading1": 1, "Heading2": 2, "Heading3": 3, "Heading4": 3, "Heading5": 3}
 SPECIAL_ROLES = (*HEADING_TIERS, "BidCoverTitle", "BidCoverInfo", "BidNavigationTitle", "BidSubheading")
 GRAPHIC_ROLES = ("BidFigureCaption", "BidTableText")
+# 整节带框的框内正文（2026-12-16 用户定）：在表格格子里，但按正文核对字体、字号、行距和首行缩进
+FRAME_ROLE = "BidFrameText"
 WORD_LINE_RULES = {"multiple": "auto", "exact": "exact", "at_least": "atLeast"}
 STYLE_NAME_ROLES = {
     "normal": "Normal",
@@ -39,6 +41,7 @@ STYLE_NAME_ROLES = {
     "bid subheading": "BidSubheading",
     "bid figure caption": "BidFigureCaption",
     "bid table text": "BidTableText",
+    "bid frame text": FRAME_ROLE,
 }
 EMU_PER_POINT = 12700
 
@@ -197,7 +200,8 @@ def paragraph_context(paragraph, styles, roles, default_id):
     chain = style_chain(styles, style_id)
     chain_roles = [roles.get(xml_value(s, "styleId"), xml_value(s, "styleId")) for s in chain]
     default_role = "TOC" if any(str(role).startswith("TOC") for role in chain_roles) else "Normal"
-    role = next((role for role in reversed(chain_roles) if role in (*SPECIAL_ROLES, *GRAPHIC_ROLES)), default_role)
+    role = next((role for role in reversed(chain_roles) if role in (*SPECIAL_ROLES, *GRAPHIC_ROLES, FRAME_ROLE)),
+                default_role)
     heading = role in SPECIAL_ROLES and role != "BidCoverInfo"
     return p_pr, chain, role, heading
 
@@ -223,7 +227,7 @@ def check_effective_format(root, styles_root, config, issues, part_name):
         p_pr, chain, role, heading = paragraph_context(paragraph, styles, roles, default_id)
         p_props = merged_properties([default_p, *(s.find(W + "pPr") for s in chain), p_pr])
         target = f"{part_name}: {text[:45]}"
-        is_body = (paragraph in direct_body and role == "Normal"
+        is_body = (((paragraph in direct_body and role == "Normal") or role == FRAME_ROLE)
                    and not text.startswith(("【", "（此处附"))
                    and p_props.get("jc", {}).get("val") != "center")
         local_config = config

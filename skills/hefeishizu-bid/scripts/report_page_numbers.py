@@ -9,6 +9,7 @@
     （--manual-pages，写明怎么数的）。后两条只在自动计页失败过之后才收，免得绕过渲染计页；
   * 去掉 LibreOffice 退路：它不更新目录域，页数不准；
   * 结果写 review/page-count.json，锁定成品 sha256；不存标题原文。
+  * 各项页数按标题在页内的位置算到行；版面高度读不准（横版插页分节时 Word/WPS 返回“未定义”）就退回整页精度（v1.1）。
 
 INPUT: the finished DOCX (output/施工组织设计.docx) and its project (project-state.json above it): the rule
        card's 篇幅上限 and the response matrix's per-item page budget; office_bridge for COM; optionally a PDF
@@ -20,9 +21,10 @@ POS: gate B2 (渲染页数不超篇幅上限, R23、Q8) and W5 (各项页数偏�
      hefeishizu-bid stage 7. Page counting follows rule-card page_limit.scope: when the tender explicitly says
      "不含封面和目录" and the first item heading is located, B2 checks body pages (typically 1 cover + 1 TOC +
      body ≤ limit + 2 total; long form, limit over 100 pages, allows the matrix's front_pages for a multi-page
-     TOC); otherwise the count conservatively includes cover and TOC. "建议"的上限也照做 (D7). Long form
-     (长篇第 4 步) also warns below 95% of the limit, and when an item the outline budgeted at its floor (4% of
-     the limit) ends up shorter than that. Word/WPS get longer to count and export a long-form DOCX
+     TOC); otherwise the count conservatively includes cover and TOC. "建议"的上限也照做 (D7). A whole 施组
+     under 95% of its limit gets a W5 hint whatever the limit (2026-12-15 用户定：限多少页就写多少页); long form
+     (长篇第 4 步) also warns when an item the outline budgeted at its floor (4% of the limit) ends up shorter
+     than that. Word/WPS get longer to count and export a long-form DOCX
      (office_timeout: 10 minutes up to 100 pages, 3 more seconds per page of the limit beyond 【推断】).
      Item lengths come from where each 一级标题 starts and where the previous item's text ends 【推断】:
      to the line when Word/WPS reports vertical positions, to whole pages otherwise (W5 then ignores gaps
@@ -51,6 +53,7 @@ from text_gates import hit
 PAGE_COUNT_FILE = "review/page-count.json"
 PAGE_COUNT_SCHEMA = "hfsz-page-count/1"
 W5_RATIO = 0.30
+MAX_PAGE_HEIGHT_PT = 5000  # 最大的常用纸 A0 约 3370 磅；超过的是 Word/WPS 的“未定义”值 9999999
 STANDARD_FRONT_PAGES = 2  # 常规 1 页封面 + 1 页目录
 # 长篇计页、导出时 Word/WPS 多等的秒数：上限超过 100 页的部分每页 3 秒（长篇第 4 步）【推断】
 OFFICE_SECONDS_PER_PAGE = 3
@@ -180,16 +183,26 @@ def page_position(page_no: int, y: float, page: dict) -> float:
     return (page_no - 1) + min(max((y - page["top"]) / usable, 0.0), 1.0)
 
 
+def plausible_page(page: dict | None) -> bool:
+    """版面高度可信才按行算：分节版面不一时 Word/WPS 返回 9999999（wdUndefined），按它算每页都只走了一点，
+    各项长度全成整页差，却还标“精确到行”（v1.1 第 6 步回归，横版进度图分节的项目）。"""
+    if not page:
+        return False
+    height = page.get("height") or 0
+    return 0 < height < MAX_PAGE_HEIGHT_PT and height - page.get("top", 0) - page.get("bottom", 0) > 0
+
+
 def office_lengths(result: dict, items: dict[int, dict]) -> tuple[dict[int, dict], str]:
     """每项从一级标题开始，到下一个一级标题前一个字（最后一项到全文末尾）结束。"""
     headings, lengths, precision = result["headings"], {}, "line"
+    page = result.get("page") if plausible_page(result.get("page")) else None
     for no, index in match_headings(headings, items).items():
         start = headings[index]
         following = headings[index + 1] if index + 1 < len(headings) else None
         end_page = following["prev_page"] if following else (result.get("end") or {}).get("page", result["total_pages"])
         end_y = following["prev_y"] if following else (result.get("end") or {}).get("y", -1)
-        if result.get("page") and start["y"] >= 0 and end_y >= 0:
-            length = page_position(end_page, end_y, result["page"]) - page_position(start["page"], start["y"], result["page"])
+        if page and start["y"] >= 0 and end_y >= 0:
+            length = page_position(end_page, end_y, page) - page_position(start["page"], start["y"], page)
         else:  # 读不到纵向位置：按占了几页算
             length, precision = float(end_page - start["page"] + 1), "page"
         lengths[no] = {"start_page": start["page"], "length": round(max(length, 0.0), 2)}
@@ -270,9 +283,8 @@ def effective_pages(record: dict) -> tuple[int | None, str]:
     return total, f"整份 {total} 页"
 
 
+# 上限太小（如只交几页的简要施组）不提示用足：几页的差距多半是版面取整，不是内容少【推断】
 UNDER_BUDGET_MIN_LIMIT = 20
-UNDER_BUDGET_LOWER = 0.65
-UNDER_BUDGET_UPPER = 0.85
 
 
 def front_page_hits(record: dict) -> list[dict]:
@@ -294,32 +306,23 @@ def front_page_hits(record: dict) -> list[dict]:
 
 
 def under_budget_hits(record: dict) -> list[dict]:
-    """限页多章全本施组若整体落在上限的 65%～85%（每章可能未触 30% 单项偏差，但整体留白较多），发 W5 提示【推断】。
-    长篇（上限超过 100 页）按上限的 95%～100% 用足，低于 95% 就提示（长篇第 4 步，longform-budget.md 第一节）。"""
+    """限页多章全本施组按上限的 95%～100% 用足，低于 95% 发 W5 提示，只提示【推断】。
+    不论上限多少页都这样（2026-12-15 用户定：限多少页就写多少页）；原来 100 页以内只在 65%～85% 之间提示。"""
     limit = record.get("page_limit") or {}
     ceiling = limit.get("value")
     if not isinstance(ceiling, int) or ceiling < UNDER_BUDGET_MIN_LIMIT:
         return []
+    # 人工报的页数没有各项位置；不到 5 项的多半是单项审阅稿或简要施组，不按整份用足来要求
     if record.get("method") == "manual" or len(record.get("items") or []) < 5:
         return []
     counted, label = effective_pages(record)
-    if counted is None:
+    if counted is None or counted >= ceiling * FILL_TARGET[0]:
         return []
-    if ceiling > LONGFORM_MIN_LIMIT:
-        if counted >= ceiling * FILL_TARGET[0]:
-            return []
-        return [{**hit("W5", f"under-budget|{counted}|{ceiling}",
-                       f"成品{label}，仅占篇幅上限 {ceiling} 页的 {counted / ceiling:.0%}（尚余 {ceiling - counted} 页），"
-                       f"长篇按上限的 {FILL_TARGET[0]:.0%}～{FILL_TARGET[1]:.0%} 用足：按 longform-deepening.md 先补评分"
-                       "档次里写得最薄的要点，不放大字号行距、不加空行空页（Q5【推断】）"),
-                 "item": 0}]
-    if ceiling * UNDER_BUDGET_LOWER <= counted < ceiling * UNDER_BUDGET_UPPER:
-        spare = ceiling - counted
-        return [{**hit("W5", f"under-budget|{counted}|{ceiling}",
-                       f"成品{label}，仅占篇幅上限 {ceiling} 页的 {counted / ceiling:.0%}（尚余 {spare} 页）："
-                       "在守住限页前提下，建议补充重难点细部量化参数、验收判据与关键技术图，提升证据密度（Q5【推断】）"),
-                 "item": 0}]
-    return []
+    return [{**hit("W5", f"under-budget|{counted}|{ceiling}",
+                   f"成品{label}，仅占篇幅上限 {ceiling} 页的 {counted / ceiling:.0%}（尚余 {ceiling - counted} 页），"
+                   f"按上限的 {FILL_TARGET[0]:.0%}～{FILL_TARGET[1]:.0%} 用足：按 longform-deepening.md 先补评分"
+                   "档次里写得最薄的要点，不放大字号行距、不加空行空页（Q5【推断】）"),
+             "item": 0}]
 
 
 def b2_hits(record: dict) -> list[dict]:
@@ -357,8 +360,8 @@ def count_notes(record: dict) -> list[str]:
     ceiling = limit.get("value")
     if counted is not None and limit.get("scope") == "不含封面和目录":
         notes.append(f"按招标计页口径核算：{scope_label}")
-    upper = FILL_TARGET[0] if isinstance(ceiling, int) and ceiling > LONGFORM_MIN_LIMIT else UNDER_BUDGET_UPPER
-    if counted is not None and isinstance(ceiling, int) and ceiling >= UNDER_BUDGET_MIN_LIMIT and counted < ceiling * upper:
+    if (counted is not None and isinstance(ceiling, int) and ceiling >= UNDER_BUDGET_MIN_LIMIT
+            and counted < ceiling * FILL_TARGET[0]):
         notes.append(
             f"篇幅利用率提示：当前{scope_label}，占篇幅上限 {ceiling} 页的 {counted / ceiling:.0%}（尚余 {ceiling - counted} 页），"
             "可按需补充细部量化参数、验收判据与关键技术图（Q5）"

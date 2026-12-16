@@ -10,7 +10,9 @@ OUTPUT: validation issues; analysis/rule-card.md and analysis/mandatory-checklis
         find_project_dir() for the stage-7 scripts that start from the finished DOCX; scoped_clauses() splits
         the mandatory clauses by where they go (施组 for stage 4 and B9, 提交前清单 for stage 8, 决策 4c-4A);
         clause_keywords() / clause_text() for the "招标指定" clauses (tender-named 重点难点, 危大清单) whose
-        keywords B9 checks; the optional addenda_changes candidates (答疑、补遗更正) must be checked off;
+        keywords B9 checks; is_format_clause() / clause_values_in_text() for clauses marked format: true (暗标、
+        排版要求), whose 纸张、行距、页边距、字号 the locked format and the stage-6 validator check instead of B9
+        (v1.1 第 6 步回归，用户定); the optional addenda_changes candidates (答疑、补遗更正) must be checked off;
         the qingtian field says whether the tender enables 青天 and how far the 导则 and 示范文本 reach (决策 D11);
         is_other_method() for an 评标办法 outside Hefei's four, which is recorded as written (决策 2A);
         the fields located row by row with a ref are checked and rendered by rule_card_fields.py (决策 3A), the
@@ -103,6 +105,9 @@ MANDATORY_TYPES = ("★", "实质性", "否决", "招标指定")
 # 招标指定：招标文件点名要施组阐述的内容，如前附表 3.7.1 的本项目重点难点、危大工程清单（"必须在施工组织设计
 # 中全面重点阐述"）。它没有可比对的数值，靠 keywords（摘自条款原文、正文必须写到的叫法）由 B9 逐个核对
 TENDER_SPECIFIED = "招标指定"
+# 格式条款（format: true）：暗标或排版要求的纸张、行距、页边距、字体字号、页眉页脚页码，由锁定格式和阶段 6
+# 版式校验核对，B9 不要求正文照写这些数（v1.1 第 6 步回归：暗标条款的“上2.5厘米”被当成正文要写的值，用户定修）
+FORMAT_CLAUSE_FIELD = "format"
 # 强制条款的去处（决策 4c-4A）：施组（默认，不写即是）在阶段 4 找落点、B9 核对；提交前清单（投标保证金、
 # 投标有效期、备选方案这类商务或递交条款）不在施组里落点，进阶段 8 逐条勾选
 TECH_SCOPE = "施组"
@@ -376,6 +381,27 @@ def clause_keywords(clause: dict) -> list[str]:
     return [word.strip() for word in words if isinstance(word, str) and word.strip()] if isinstance(words, list) else []
 
 
+def is_format_clause(clause: dict) -> bool:
+    """标了 format: true 的格式条款：数值交给锁定格式和版式校验，不在正文里比对。"""
+    return clause.get(FORMAT_CLAUSE_FIELD) is True
+
+
+def clause_values_in_text(clause: dict) -> bool:
+    """B9 和 PDF 证据要不要从条款原文取数值、短语比对正文：招标指定的只按关键词，格式条款交给版式校验。"""
+    return clause.get("type") != TENDER_SPECIFIED and not is_format_clause(clause)
+
+
+def check_format_flag(item: dict, label: str) -> list[str]:
+    """format 只能是布尔值；格式条款说的是施组本身的版面，去处只能是施组，也不能同时是招标指定的阐述内容。"""
+    if FORMAT_CLAUSE_FIELD not in item:
+        return []
+    if not isinstance(item[FORMAT_CLAUSE_FIELD], bool):
+        return [f"强制条款 {label} 的 format 只能是 true 或 false"]
+    if item[FORMAT_CLAUSE_FIELD] and (clause_scope(item) != TECH_SCOPE or item.get("type") == TENDER_SPECIFIED):
+        return [f"强制条款 {label} 标成了格式条款：去处只能是施组，类型不能是招标指定"]
+    return []
+
+
 def check_keywords(item: dict, label: str) -> list[str]:
     """keywords 每个都要出自条款原文（叫法不另起，R15）；招标指定的条款至少一个，而且只能去施组。"""
     words = item.get("keywords", [])
@@ -412,7 +438,7 @@ def check_mandatory(entry: dict) -> list[str]:
             issues.append(f"强制条款 {item_id or index} 须有条款原文 text 和出处 source")
         if clause_scope(item) not in MANDATORY_SCOPES:
             issues.append(f"强制条款 {item_id or index} 的去处 scope 只能是 {'、'.join(MANDATORY_SCOPES)}（不写即施组）")
-        issues += check_keywords(item, item_id or str(index))
+        issues += check_keywords(item, item_id or str(index)) + check_format_flag(item, item_id or str(index))
     # 工期、质量标准是施组必须落点的实质性要求（R5、R22），全部移去提交前清单说明登记错了
     if items and all(isinstance(item, dict) and clause_route(item) == SUBMISSION_SCOPE for item in items):
         issues.append("强制条款没有一条去施组：工期、质量标准等实质性要求必须在施组里落点（R5、R22）")
@@ -602,9 +628,11 @@ SCOPE_PLACES = {TECH_SCOPE: "施组：阶段 4 响应矩阵填落点", SUBMISSIO
 
 
 def clause_text(clause: dict) -> str:
-    """条款原文，登记了关键词的附上"正文须写到"，用户确认规则卡、大纲时看得到 B9 要核对什么。"""
+    """条款原文，登记了关键词的附上"正文须写到"，格式条款注明由版式校验核对，用户确认规则卡、大纲时看得到 B9
+    要核对什么。"""
     words = clause_keywords(clause)
-    return str(clause.get("text") or "") + (f"（正文须写到：{'、'.join(words)}）" if words else "")
+    return (str(clause.get("text") or "") + (f"（正文须写到：{'、'.join(words)}）" if words else "")
+            + ("（格式条款：版面数值由锁定格式和版式校验核对）" if is_format_clause(clause) else ""))
 
 
 def mandatory_rows(card: dict) -> list[str]:

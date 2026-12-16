@@ -48,10 +48,11 @@ IDENTITY_SCHEMA = "hfsz-identity-terms/1"
 IDENTITY_KINDS = ("公司全称", "简称", "商标", "网址")
 DEPRECATED_STANDARDS_FILE = Path(__file__).resolve().parents[1] / "templates" / "deprecated-standards.json"
 
-# 与 build_response_docx 的 MARKER_PATTERN、HEADING_PATTERN、IMAGE_PATTERN 一致：渲染器怎么认，这里就怎么认
+# 与 build_response_docx 的 MARKER_PATTERN、HEADING_PATTERN、IMAGE_PATTERN 一致：渲染器怎么认，这里就怎么认。
+# 带组图题的组图（gallery-start: 图 N-k …）和整节带框的标签行（frame-row: 标签）也是版式标记，2026-12-16 回归发现漏认
 LAYOUT_MARKER = re.compile(
     r"^<!--\s*(?:[a-z-]+|toc-[1-5]|table-widths:\s*[\d.,\s]+|table-caption:\s*.+?|"
-    r"table-style:\s*text(?:-color)?)\s*-->$"
+    r"table-style:\s*text(?:-color)?|gallery-start:\s*.+?|frame-row:\s*.+?)\s*-->$"
 )
 TABLE_CAPTION = re.compile(r"^<!--\s*table-caption:\s*(.+?)\s*-->$")
 HEADING = re.compile(r"^#{1,6}\s+")
@@ -85,7 +86,10 @@ EMAIL = re.compile(r"[\w.+-]+@[\w-]+\.[\w.]+", re.ASCII)  # \w 默认含汉字�
 PLACE = re.compile(r"([一-龥]{2})([省市县镇乡])(?![政场区级民容内外面])")
 GENERIC_PLACES = {"全市", "本市", "该市", "城市", "超市", "各市", "外市", "省市", "市县", "全省", "本省", "该省",
                   "外省", "各省", "全县", "本县", "该县", "各县", "城镇", "乡镇", "村镇", "集镇", "小镇", "全镇",
-                  "本镇", "该镇", "城乡", "本乡", "各乡"}
+                  "本镇", "该镇", "城乡", "本乡", "各乡",
+                  # 以乡、市、镇结尾的常用词，不是地名：“工资结清返乡”曾报成地名“清返乡”（v1.1 第 6 步回归）
+                  "返乡", "回乡", "下乡", "还乡", "家乡", "老乡", "故乡", "同乡", "外乡", "异乡", "他乡", "离乡",
+                  "集市", "门市", "上市", "坐镇", "重镇"}
 FUNCTION_CHARS = set("的在于和与及至到从向对为是将把被由按往级所")
 NAME_RUN = re.compile(r"[一-龥A-Za-z0-9（）()·]+")
 PROJECT_END = re.compile(r"项目|工程")

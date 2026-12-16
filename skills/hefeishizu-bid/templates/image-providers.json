@@ -1,0 +1,57 @@
+{
+  "schema_version": 1,
+  "note": "图片服务的默认模型和接口。模型名会变：用环境变量 model_env、endpoint_env 覆盖，不改本文件；key 只从 api_key_env 读，不写进任何文件。type 为 cli 的是本机命令行工具（本机 Codex），不要 key。checked 记最后一次核对的情况。",
+  "providers": {
+    "gemini": {
+      "label": "Google Gemini（Nano Banana）",
+      "endpoint": "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
+      "endpoint_env": "GEMINI_IMAGE_ENDPOINT",
+      "model": "gemini-3.1-flash-image",
+      "model_env": "GEMINI_IMAGE_MODEL",
+      "api_key_env": "GEMINI_API_KEY",
+      "key_page": "https://aistudio.google.com/apikey",
+      "docs": "https://ai.google.dev/gemini-api/docs/image-generation",
+      "checked": "2026-12-15 读官方文档：generateContent，请求头 x-goog-api-key，generationConfig.imageConfig 设 aspectRatio 和 imageSize，图在 candidates[0].content.parts[].inlineData.data；每张图都带 SynthID。默认用 Nano Banana 2（gemini-3.1-flash-image），文档称新项目可用 Nano Banana 3（gemini-nano-banana-3），换用设 GEMINI_IMAGE_MODEL",
+      "billing": "API 按张计费"
+    },
+    "openai": {
+      "label": "OpenAI（GPT Image）",
+      "endpoint": "https://api.openai.com/v1/images/generations",
+      "endpoint_env": "OPENAI_IMAGE_ENDPOINT",
+      "model": "gpt-image-2.5-sunburst",
+      "model_env": "OPENAI_IMAGE_MODEL",
+      "api_key_env": "OPENAI_API_KEY",
+      "key_page": "https://platform.openai.com/api-keys",
+      "docs": "https://developers.openai.com/api/docs/guides/image-generation",
+      "checked": "2026-12-15 读官方文档：Authorization: Bearer，size 可写宽x高（各为 16 的倍数，gpt-image-2 和 2.5 系列支持），图在 data[0].b64_json；gpt-image-1 已于 2026-10-23 下线",
+      "billing": "API 按张计费"
+    },
+    "seedream": {
+      "label": "火山方舟（豆包 Seedream）",
+      "endpoint": "https://ark.cn-beijing.volces.com/api/v3/images/generations",
+      "endpoint_env": "ARK_IMAGE_ENDPOINT",
+      "model": "doubao-seedream-4-5-251128",
+      "model_env": "ARK_IMAGE_MODEL",
+      "api_key_env": "ARK_API_KEY",
+      "key_page": "https://console.volcengine.com/ark",
+      "docs": "https://www.volcengine.com/docs/82379/1541523",
+      "checked": "2026-12-15 官方文档本机连不上，请求格式（Authorization: Bearer，size 写宽x高，response_format 为 b64_json，watermark）按已在用的调用核对；第一次真机出图时按官方页复核模型名和尺寸",
+      "billing": "API 按张计费"
+    },
+    "codex": {
+      "label": "本机 Codex（会话出图工具）",
+      "type": "cli",
+      "mode": "本机 Codex CLI",
+      "command": "codex",
+      "command_env": "CODEX_CLI",
+      "images_dir": "~/.codex/generated_images",
+      "images_dir_env": "CODEX_IMAGES_DIR",
+      "model": "Codex 内置出图工具（image_generation）",
+      "timeout": 600,
+      "billing": "用本机 Codex 登录账号的额度，不需要 API key",
+      "key_page": "装好 Codex CLI 并登录：npm install -g @openai/codex，再运行 codex login",
+      "docs": "codex exec --help",
+      "checked": "2026-12-15 本机 codex-cli 0.177.4 实测：image_generation 功能为 stable 且已打开；codex exec 用 - 从标准输入读提示词，图存在 ~/.codex/generated_images/<会话号>/，一张约 3 分钟；Windows 上 Codex 沙箱启动 PowerShell 被拒，所以只读沙箱里只出图，由脚本按会话号取图"
+    }
+  }
+}

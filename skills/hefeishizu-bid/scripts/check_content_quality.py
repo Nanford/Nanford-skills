@@ -29,6 +29,10 @@ import re
 from text_gates import LAYOUT_MARKER, TABLE_RULE, hit
 
 HEADING_RE = re.compile(r"^(#{1,4})\s+(.+)$")
+# 整节带框（R16 的例外，2026-12-16 用户定）：框里带标签的一行正文少于这么多字、又没有图表，算一格只写几个字【推断】
+FRAME_ROW_RE = re.compile(r"^<!--\s*frame-row(?::\s*(.+?))?\s*-->$")
+FRAME_ROW_MIN_CHARS = 40
+FRAME_VISUAL_PREFIXES = ("![", "|", "<!-- gallery-start", "<!-- side-image-start")
 # 二至四级标题前导序号：（一）、(1)、1.、1.1、1.2.1、1、等；避免吞掉紧跟在“3.”后的工程量数字（如“3.6557.44m³”）或无编号的“11.1m”
 HEADING_NUMBER_PREFIX_RE = re.compile(
     r"^(?:[（(][一二三四五六七八九十\d]+[）)]|"
@@ -201,8 +205,12 @@ def table_blocks(md_text: str) -> list[tuple[str, str]]:
 
 
 def table_allowed(caption: str, header: str) -> bool:
-    """表题或表头属于 R16 允许做成表的内容。"""
-    return any(word in caption + header for word in ALLOWED_TABLE_WORDS) or bool(STAFFING_HEADER_RE.search(header))
+    """表题或表头属于 R16 允许做成表的内容。不利天气与节假日测算表是进度计划 weather_allowances 的正文表，
+    stage-5-writing.md 要求列出，归 R16 的“进度计划”；表题常不带“进度”二字，原来被当成措施表报 W6（v1.1 第 6 步
+    回归）。只认“测算”加“不利”或“天气”，措施表照旧报。"""
+    text = caption + header
+    return (any(word in text for word in ALLOWED_TABLE_WORDS) or bool(STAFFING_HEADER_RE.search(header))
+            or ("测算" in text and ("不利" in text or "天气" in text)))
 
 
 def table_hits(md_text: str) -> list[dict]:
@@ -248,6 +256,29 @@ def heading_conciseness_hits(md_text: str) -> list[dict]:
     return hits
 
 
-def w6_hits(md_text: str) -> list[dict]:
+def frame_fragment_hits(md_text: str) -> list[dict]:
+    """格式打开“整节带框”的项不查正文表格化（用户照参考施组排），改查框里带标签的一行是不是只写了几个字。"""
+    hits: list[dict] = []
+    label, texts, visual = None, [], False
+    for line in [*md_text.splitlines(), "<!-- frame-end -->"]:
+        stripped = line.strip()
+        row = FRAME_ROW_RE.fullmatch(stripped)
+        if row or stripped in {"<!-- frame-start -->", "<!-- frame-end -->"}:
+            chars = len(re.sub(r"[\s*]", "", "".join(texts)))
+            if label and not visual and chars < FRAME_ROW_MIN_CHARS:
+                hits.append(hit("W6", f"frame-row|{label[:20]}",
+                                f"框里“{label}”一行只写了 {chars} 字：写成完整的段落，交代做法、参数、检查和放行，"
+                                "或并进相邻一行（R16 照参考排时框里仍成段写）"))
+            label, texts, visual = (row[1].strip() if row and row[1] else None), [], False
+            continue
+        if stripped.startswith(FRAME_VISUAL_PREFIXES):
+            visual = True
+        elif stripped and not stripped.startswith(("<!--", "#")):
+            texts.append(stripped)
+    return hits
+
+
+def w6_hits(md_text: str, *, framed: bool = False) -> list[dict]:
+    """framed：项目格式打开了“整节带框”（R16 的例外），正文表格化不提示，改查框里一格只写几个字。"""
     return (section_hits(md_text) + repetition_hits(md_text) + parenthesis_hits(md_text)
-            + table_hits(md_text) + heading_conciseness_hits(md_text))
+            + (frame_fragment_hits(md_text) if framed else table_hits(md_text)) + heading_conciseness_hits(md_text))

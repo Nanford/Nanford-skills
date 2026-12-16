@@ -4,7 +4,8 @@ INPUT: TextIndex objects of the tender texts (tender_text); a rule card dict fro
 OUTPUT: fill_ref_fields() writes draft rows and candidates into the card, always checked=false, and returns a summary;
         find_checkboxes() (outside the 投标文件格式 chapter), find_key_dates(), find_price_limit() and find_profile()
         do the reading.
-POS: stage-2 helper called by scaffold_rule_card.py. It reads layouts seen in Hefei tenders (前附表的勾选框、"时间：……前"、
+POS: stage-2 helper called by scaffold_rule_card.py. It reads layouts seen in Hefei tenders (前附表的勾选框，含 Wingdings
+     私有区字符画的框、"时间：……前"、
      "投标截止时间 N 日前"), so everything here is a suggestion to check against the original (R1, R3). 资格条款、表外致命项、
      定标规则 need a person to read them, so they only get excerpts with a ready-made ref.
 """
@@ -21,8 +22,10 @@ from scan_bid_forms import chapter_span
 from tender_text import MAX_CANDIDATES, TOC_LEADER, TextIndex, find_all, ref_at, ref_hit
 
 
-BOX_TICKED = "☑☒■"
-BOX_EMPTY = "□☐"
+# PDF 用 Wingdings 字体画的勾选框，提取出来是私有区字符（v1.1 第 6 步回归，一份招标文件十几处）：
+# \uf052（Wingdings 2 的 R）、\uf0fe（Wingdings 的 þ）是已勾，\uf0a3（Wingdings 2 的 £）是未勾
+BOX_TICKED = "☑☒■\uf052\uf0fe"
+BOX_EMPTY = "□☐\uf0a3"
 BOX = re.compile(f"[{BOX_TICKED}{BOX_EMPTY}]")
 # 新条款的开头："1.4.2""3.2.4 最高投标限价""（4）是否随机发放签号"
 CLAUSE_START = re.compile(r"^(?:\d{1,2}(?:\.\d{1,2})+|[（(]\d{1,2}[）)])")
@@ -223,7 +226,8 @@ def find_price_limit(rows: list[dict]) -> dict | None:
 # 一项可以有几个写法，排在前面的先找：磋商文件里也可能提到"招标公告"
 PROFILE_PATTERNS = {
     "递交方式": (r"[^。；]{0,30}递交电子投标",),
-    "采购体系": (r"政府采购",),
+    # 书名号里的政策文件标题不算：房建招标文件常引用《关于进一步做好政府采购支持绿色建材……的通知》（v1.1 第 6 步回归误报）
+    "采购体系": (r"政府采购(?![^《》]{0,60}》)",),
     "采购方式": (r"竞争性磋商|磋商文件", r"竞争性谈判", r"邀请招标|投标邀请书", r"招标公告"),
     "专门面向中小企业": (r"专门面向中小企业",),
     "节能产品": (r"节能产品",),

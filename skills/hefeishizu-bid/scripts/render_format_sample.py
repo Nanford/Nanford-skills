@@ -6,7 +6,8 @@ INPUT: a preset code from templates/format-presets.json and optional field assig
        Word or WPS for PDF export (optional, via office_bridge), and optional --plain-sample.
 OUTPUT: <output-dir>/<name>.docx, <name>.pdf (when Office is available), <name>-确认卡.md,
         the sample Markdown (a continuous frame unless the preset's layout is plain, as the long-form default F7,
-        or --plain-sample is given) and a stdlib-generated chart image; JSON summary on stdout.
+        or --plain-sample is given; a 目录 page first when 生成目录 is on) and a stdlib-generated chart image;
+        JSON summary on stdout.
         --list-presets prints the preset table, optionally filtered by field values.
         Project mode (--project) writes the sample under analysis/format/, records a pending
         format review in project-state.json, writes the three-column tender diff (with the
@@ -87,6 +88,30 @@ SAMPLE_MARKDOWN = f"""<!-- chapter-center -->
 """
 
 
+# 打开“整节带框”的样张：同样的内容排进带框表格，标题条、左侧竖排标签、正文和图在格内（2026-12-16 用户定）
+FRAMED_SAMPLE_MARKDOWN = f"""<!-- chapter-center -->
+# 第一章 主要施工方法
+
+<!-- frame-start -->
+## 1.1 测量放线
+
+<!-- frame-row: 现状分析 -->
+本页为格式样张，文字只用于展示字体、字号、行距和页边距，不代表任何真实项目。示例工程为框架结构，地上 4 层，建筑面积 6850 m²，混凝土强度等级 C30，按 GB 50204-2015 验收。
+
+<!-- frame-row: 保障措施 -->
+平面控制网按一级导线布设，轴线投测每层复核两次，标高偏差超过 3 mm 即返工。
+
+<!-- table-caption: 表 1-1 测量仪器配置 -->
+| 仪器名称 | 型号规格 | 数量（台） | 进场时间 |
+|---|---|---|---|
+| 经纬仪 | J2 | 1 | 开工前 3 天 |
+| 水准仪 | DS3 | 2 | 开工前 3 天 |
+
+![施工进度横道图（示意）]({SAMPLE_IMAGE_NAME})
+<!-- frame-end -->
+"""
+
+
 def png_chunk(tag: bytes, data: bytes) -> bytes:
     return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
 
@@ -164,8 +189,12 @@ def render_sample(record: dict, output_dir: Path, name: str, export_pdf: bool = 
     # Preview style is independent of typography and does not alter the project's format lock. 无框预设（预设库里
     # layout 为 plain，如长篇默认 F7）的样张不画分块线框。
     plain_sample = plain_sample or load_catalog()["presets"][record["preset"]].get("layout") == "plain"
-    markdown = (SAMPLE_MARKDOWN.replace("<!-- panel-grid-start -->\n", "").replace("<!-- panel-end -->\n", "")
+    markdown = (FRAMED_SAMPLE_MARKDOWN if record.get("framed_sections")
+                else SAMPLE_MARKDOWN.replace("<!-- panel-grid-start -->\n", "").replace("<!-- panel-end -->\n", "")
                 if plain_sample else SAMPLE_MARKDOWN)
+    if record.get("require_toc"):
+        # 打开“生成目录”的，样张先排一页目录：只排正文时用户确认的是一个看不见的字段（v1.1 第 6 步回归）
+        markdown = "<!-- toc -->\n\n" + markdown
     markdown_path.write_text(markdown, encoding="utf-8")
     header = "" if record["blind_mode"] else SAMPLE_HEADER
     build = build_response_docx([markdown_path], output_dir / f"{name}.docx", header, document_format=record,

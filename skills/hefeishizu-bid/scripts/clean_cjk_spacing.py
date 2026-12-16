@@ -8,7 +8,8 @@ OUTPUT: files cleaned in place using the exact CJK–ASCII/digit boundary regex 
         “1.1 测量控制”) and around a figure or table number (“图 1-1 六村”). clean_text() for one string.
 POS: Stage 5 / Stage 6 / pre-delivery hygiene helper for hefeishizu-bid. Runs before --check-section /
      --check-item / --confirm-item so confirmed draft hashes match the cleaned text, and can also clean DOCX
-     paragraphs and table cells (including cross-run boundaries) without touching styles, fields or images.
+     paragraphs and table cells, nested tables included (整节带框, 2026-12-16), across run boundaries, without
+     touching styles, fields or images.
      The kept layout spaces came from 长篇第 5 步本机回归: cleaning used to glue “## 1.1” to its title, and
      the section check then refused the very heading the outline asked for.
 """
@@ -22,6 +23,8 @@ import sys
 from pathlib import Path
 
 from docx import Document
+from docx.oxml.ns import qn
+from docx.text.paragraph import Paragraph
 
 
 CJK_SPACE_PATTERN = re.compile(
@@ -95,13 +98,9 @@ def _clean_paragraph_runs(paragraph) -> int:
 def clean_docx_file(path: Path) -> dict:
     doc = Document(str(path))
     total = 0
-    for para in doc.paragraphs:
-        total += _clean_paragraph_runs(para)
-    for table in doc.tables:
-        for row in table.rows:
-            for cell in row.cells:
-                for para in cell.paragraphs:
-                    total += _clean_paragraph_runs(para)
+    # 逐个段落走全文，含表格里套的表格（整节带框的框里还有数据表、组图），合并单元格也只洗一遍
+    for element in doc.element.body.iter(qn("w:p")):
+        total += _clean_paragraph_runs(Paragraph(element, doc._body))
     if total > 0:
         doc.save(str(path))
     return {"file": str(path), "kind": "docx", "removed": total}

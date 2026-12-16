@@ -64,6 +64,8 @@ from consistency_gates import (
     w17_hits,
 )
 from coverage_gates import b14_hits, b15_hits
+from docx_font_profiles import format_field_value
+from format_state import load_state
 from project_cards import file_sha256, load_project, now_text
 from readability_gates import w18_hits
 from response_matrix import (LONGFORM_MIN_LIMIT, item_heading, item_path, matrix_context, matrix_items, page_limit_value,
@@ -119,6 +121,15 @@ def other_drafts(project_dir: Path, items: dict[int, dict], no: int) -> dict[int
     return texts
 
 
+def framed_layout(project_dir: Path) -> bool:
+    """锁定格式打开了“整节带框”（R16 的例外，2026-12-16 用户定）：W6 不查正文表格化、W18 不查表格占比。"""
+    try:
+        record = load_state(project_dir).get("document_format")
+    except ValueError:
+        return False
+    return bool(record) and bool(format_field_value(record, "framed_sections"))
+
+
 def raw_item_hits(project_dir: Path, inputs: dict, no: int, text: str) -> tuple[list[dict], list[str]]:
     items = matrix_items(inputs)
     item, rule_card = items[no], inputs["rule_card"]
@@ -138,7 +149,8 @@ def raw_item_hits(project_dir: Path, inputs: dict, no: int, text: str) -> tuple[
         hits += b4_schedule_plan_hits(project_dir, rule_card, inputs["fact_card"])
         hits += w14_hits(project_dir, [text, *others.values()])  # 季节措施可能写在安全、文明施工等别的项里
     hits += w3_hits(text) + w4_hits(text, others) + project_sample_w4_hits(project_dir, text)
-    hits += w6_hits(text) + w7_hits(text, title, cited)
+    framed = framed_layout(project_dir)
+    hits += w6_hits(text, framed=framed) + w7_hits(text, title, cited)
     # 类别知识卡的必备要点：只提示，矩阵里删掉的不再提示（决策 5-4A，第 6b 步改）
     hits += w9_hits(text, title, project_cards(rule_card)[0], list(item.get("control_points") or []))
     hits += w10_hits(text, inputs["fact_card"])  # 与确认过的现场限制矛盾：只提示（第 6b 步）
@@ -147,7 +159,7 @@ def raw_item_hits(project_dir: Path, inputs: dict, no: int, text: str) -> tuple[
     hits += w13_hits(text, cited, clauses)  # 专有原词改写偏差或异源/叠词笔误：只提示
     hits += w16_hits(text)  # 劳动力计划表工种不在首列、没有合计行：只提示（2026-12-07 方案甲）
     hits += w17_hits(text, title, inputs["resource_card"])  # 措施没写责任岗位或验收标准：只提示（2026-12-07 用户定 A）
-    hits += w18_hits(text, title)  # 表格占比、长句、第N日、不写理由：只提示（2026-12-07 用户定 A）
+    hits += w18_hits(text, title, framed=framed)  # 表格占比、长句、第N日、不写理由：只提示（2026-12-07 用户定 A）
     return hits, b9_manual(clauses) + [W4_LIMIT]
 
 
@@ -166,10 +178,11 @@ def raw_section_hits(project_dir: Path, inputs: dict, no: int, text: str) -> lis
     hits += b7_hits(text, rule_card, inputs["fact_card"], terms) + b8_hits(text, (item_heading(no, title), title))
     hits += b4_hits(text, inputs, others, project_dir=project_dir) + b10_hits(text, inputs["resource_card"])
     hits += b13_hits(text) + w2_hits(text) + w3_hits(text) + w4_hits(text, others)
-    hits += project_sample_w4_hits(project_dir, text) + w6_hits(text) + w10_hits(text, inputs["fact_card"])
+    framed = framed_layout(project_dir)
+    hits += project_sample_w4_hits(project_dir, text) + w6_hits(text, framed=framed) + w10_hits(text, inputs["fact_card"])
     hits += w11_hits(text) + w12_hits(text, item_no=no, title=title, inputs=inputs, others=others, project_dir=project_dir)
     hits += w13_hits(text, cited, clauses, require_terms=False) + w16_hits(text) + w17_hits(text, title, inputs["resource_card"])
-    return hits + w18_hits(text, title)
+    return hits + w18_hits(text, title, framed=framed)
 
 
 def section_gate_result(project_dir: Path, inputs: dict, no: int, text: str) -> dict:

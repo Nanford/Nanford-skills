@@ -520,7 +520,8 @@ try {{
     try {{ $total = $doc.ComputeStatistics(2, $false) }} catch {{ $total = 0 }}
   }}
   $lines.Add("#total`t$total")
-  $setup = $doc.PageSetup
+  # 横版插页和竖版正文分节时，整篇的 PageSetup.PageHeight 返回 9999999（wdUndefined），取第一节的竖版版面
+  $setup = $doc.Sections.Item(1).PageSetup
   $lines.Add("#page`t" + [string]$setup.PageHeight + "`t" + [string]$setup.TopMargin + "`t" + [string]$setup.BottomMargin)
   $end = $doc.Content.Duplicate
   $end.Collapse(0)

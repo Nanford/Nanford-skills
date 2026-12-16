@@ -3,6 +3,11 @@
 迁移来源见 CHANGELOG《脚本来源》，按设计稿 v1 第十节改造：
 单一字体代码改为整套格式预设；正文与一至三级标题分设字体和字号（四、五级跟三级），
 西文字体可选；行距支持倍数、固定值、最小值；表格和图表题可单独设置并记录出处。
+可选开关“图文模式”（rich_visuals）只能在暗标模式下打开，不设等于否（v1.1，2026-12-15 用户定）。
+可选开关“单黑色”（single_black）：图片、图表、框线、底纹、文字一律黑白；招标文件写了的是要求，没写的由用户选，
+不设时随暗标模式，老项目锁定的暗标格式照旧单黑色（v1.1，2026-12-16 用户定）。
+可选开关“整节带框”（framed_sections）：各节正文放进带框表格，不限轨道，不设等于否；用户提供参考施组、解析版式后
+确认照它排时才打开（R16，v1.1，2026-12-16 用户定）。
 
 INPUT: templates/format-presets.json; optional project-state.json; user field assignments
        (磅值或中文字号名，如"三号").
@@ -50,7 +55,12 @@ GRAPHIC_FIELDS = {
     for key, base in (("font", "body_font"), ("size_pt", "body_size_pt"),
                       ("line_spacing_rule", "line_spacing_rule"), ("line_spacing", "line_spacing"))
 }
-ALL_FORMAT_FIELDS = (*FORMAT_FIELDS, *GRAPHIC_FIELDS)
+# 可选开关：不设等于“否”，不写进预设，老项目锁定的格式记录不因加字段而变（final_gate 按规范化结果比对构建报告）。
+# 图文模式只给暗标：评委人工看，按 references/blind-visual.md 图文并茂；AI 评审等其他轨道照原来的写法（2026-12-15 用户定）
+# 单黑色不设时随暗标（format_field_value），不是一律为否：老项目锁定的暗标格式照旧单黑色（2026-12-16 用户定）
+# 整节带框不限轨道：用户提供参考施组、解析版式后确认照它排时打开（R16，2026-12-16 用户定）
+OPTIONAL_BOOL_FIELDS = ("rich_visuals", "single_black", "framed_sections")
+ALL_FORMAT_FIELDS = (*FORMAT_FIELDS, *GRAPHIC_FIELDS, *OPTIONAL_BOOL_FIELDS)
 META_FIELDS = ("preset", "sources")
 
 LINE_RULES = {"multiple": "倍数", "exact": "固定值", "at_least": "最小值"}
@@ -97,6 +107,9 @@ FIELD_LABELS = {
     "require_toc": "生成目录",
     "require_page_numbers": "页脚页码",
     "blind_mode": "暗标模式（不设页眉页脚页码）",
+    "rich_visuals": "图文模式（暗标图文并茂，见 blind-visual.md）",
+    "single_black": "单黑色（图片、图表、框线、底纹、文字一律黑白；不设时随暗标模式）",
+    "framed_sections": "整节带框（各节正文放进带框表格：标题条、左侧标签、正文和图在格内；照参考施组排时打开，R16）",
     "frame_color": "框线颜色",
     "title_bar_fill": "标题条底纹",
     "page_number_style": "页码样式",
@@ -244,10 +257,28 @@ def _check_line_spacing(rule, value, spacing_key: str, sizes: list[tuple[str, fl
 
 
 def format_field_value(record: dict, key: str):
-    """Return an explicitly locked value or the body setting it inherits."""
+    """Return an explicitly locked value or the body setting it inherits; an unset optional switch is 否,
+    except 单黑色, which follows 暗标模式 when unset."""
     if key in GRAPHIC_FIELDS and record.get(key) is None:
         return record[GRAPHIC_FIELDS[key]]
+    if key == "single_black" and record.get(key) is None:
+        return bool(record.get("blind_mode"))
+    if key in OPTIONAL_BOOL_FIELDS:
+        return bool(record.get(key, False))
     return record[key]
+
+
+def _check_rich_visuals(result: dict) -> None:
+    """图文模式只用于暗标（2026-12-15 用户定）：AI 评审等其他轨道照原来的关键词和量化写法。"""
+    if "rich_visuals" not in result:
+        return
+    if not isinstance(result["rich_visuals"], bool):
+        raise ValueError(f"{FIELD_LABELS['rich_visuals']}（rich_visuals）必须是布尔值")
+    if result["rich_visuals"] and not result["blind_mode"]:
+        raise ValueError("图文模式只用于暗标项目：暗标模式为否时图文模式必须为否（AI 评审等其他轨道照原来的写法）")
+    for key in ("single_black", "framed_sections"):
+        if key in result and not isinstance(result[key], bool):
+            raise ValueError(f"{FIELD_LABELS[key]}（{key}）必须是布尔值")
 
 
 def graphic_text_format(record: dict, role: str) -> dict:
@@ -293,7 +324,7 @@ def normalize_document_format(value: dict | None = None, catalog: dict | None = 
     code = value.get("preset", catalog["default_preset"])
     fields, sources = _preset_fields_and_sources(code, catalog)
     result = {**fields, **{key: value[key] for key in ALL_FORMAT_FIELDS if key in value}}
-    for key in GRAPHIC_FIELDS:
+    for key in (*GRAPHIC_FIELDS, *OPTIONAL_BOOL_FIELDS):
         if result.get(key) is None:
             result.pop(key, None)
     sources.update(_check_sources(value.get("sources", {})))
@@ -311,6 +342,7 @@ def normalize_document_format(value: dict | None = None, catalog: dict | None = 
             raise ValueError(f"{FIELD_LABELS[key]}（{key}）必须是布尔值")
     if result["blind_mode"] and result["require_page_numbers"]:
         raise ValueError("暗标模式不设页码：blind_mode 为是时 require_page_numbers 必须为否")
+    _check_rich_visuals(result)
     ordered = {key: result[key] for key in ALL_FORMAT_FIELDS if key in result}
     ordered["preset"] = code
     ordered["sources"] = {key: sources.get(key, "自定义格式") for key in ALL_FORMAT_FIELDS if key in result}
@@ -361,7 +393,7 @@ def parse_field_value(key: str, raw: str) -> str | float | bool | None:
         return text
     if key == "latin_font":
         return None if text.lower() in SAME_AS_CHINESE else text
-    if key in BOOL_FIELDS:
+    if key in BOOL_FIELDS or key in OPTIONAL_BOOL_FIELDS:
         lowered = text.lower()
         if lowered in TRUE_WORDS:
             return True
@@ -430,7 +462,7 @@ def size_name(points: float) -> str:
 def describe_value(key: str, record: dict) -> str:
     value = format_field_value(record, key)
     base_key = GRAPHIC_FIELDS.get(key, key)
-    if key in BOOL_FIELDS:
+    if key in BOOL_FIELDS or key in OPTIONAL_BOOL_FIELDS:
         return "是" if value else "否"
     if key == "latin_font":
         return value or "同中文"

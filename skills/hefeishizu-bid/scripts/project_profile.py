@@ -121,11 +121,15 @@ def subcontract_or_joint(facts: Facts) -> Outcome:
     return None
 
 
+BOOK_TITLE = re.compile(r"《[^《》]*》")
+
+
 def profile_says(kind: str, pattern: str = "") -> Callable[[Facts], Outcome]:
-    """画像这一行写了原文就算命中；给了 pattern 的，原文里要有这些字。"""
+    """画像这一行写了原文就算命中；给了 pattern 的，原文里要有这些字，书名号里的文件标题不算
+    （引用《……政府采购……的通知》的房建招标不是政府采购，v1.1 第 6 步回归误报）。"""
     def check(facts: Facts) -> Outcome:
         text = facts.profile_text(kind)
-        if not text or (pattern and not re.search(pattern, text)):
+        if not text or (pattern and not re.search(pattern, BOOK_TITLE.sub("", text))):
             return None
         return HIT, f"{kind}：{text}"
     return check

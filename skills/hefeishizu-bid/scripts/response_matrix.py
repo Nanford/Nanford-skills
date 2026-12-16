@@ -15,10 +15,10 @@ POS: stage-4 card layer on top of project_cards.py and fact_resource_cards.py. J
      (决策 3c-1A, 5-4A); the view lists each item's card points and the cards' 参考 hints; W9 compares only
      the ones still in the item's control points (第 6b 步改 5-4A). `cites` names the rule rows a row depends on
      (决策 D9): missing means all, [] means none; facts and resources go through their own lists.
-     Long-form: every row lists its 二级小节 in `sections` (title without numbering, budget pages that add up to
-     the row's pages, optional points); stage 5 writes and confirms them one by one, and the view shows the
-     budget's share of the page limit against the 95%～100% target and the items below the floor of 4% of the
-     limit (longform-budget.md; a hint, not a block). The tender's 附表 go
+     Every row lists its 二级小节 in `sections` (title without numbering, budget pages that add up to the
+     row's pages, optional points); stage 5 writes and confirms them one by one. The view shows the budget's
+     share of the page limit against the 95%～100% target whatever the limit (2026-12-15 用户定), and on long
+     form the items below the floor of 4% of the limit (longform-budget.md; a hint, not a block). The tender's 附表 go
      into the row they belong to (`tables`: the tender's own title, optionally the section and pages, counted in
      the row's budget; each 附表 in one row only; 决策 D-B), so the chapters still equal the review items (B1).
 """
@@ -63,7 +63,7 @@ SECTION_TITLE_MAX = 16  # 二级标题不含编号不超 16 字，三号字单�
 # 矩阵里的小节标题不带编号：编号出稿时按版式加，写进标题会和版式编号叠在一起
 NUMBERED_TITLE = re.compile(r"^(（[一二三四五六七八九十]+）|[一二三四五六七八九十]+、|\d+(\.\d+)*[.、．\s]|第[一二三四五六七八九十\d]+[章节])")
 LONGFORM_MIN_LIMIT = 100  # 篇幅上限超过 100 页按长篇排（longform-budget.md）
-FILL_TARGET = (0.95, 1.0)  # 长篇成稿页数占上限的目标区间【推断】
+FILL_TARGET = (0.95, 1.0)  # 成稿页数占上限的目标区间，不论上限多少页（2026-12-15 用户定）【推断】
 LONGFORM_FLOOR_SHARE = 0.04  # 长篇每项的保底页数占上限的比例（longform-budget.md 第三节）【推断】
 # R13：技术文件必含实施、进度、组织；评审内容没有单列时，写明分布在哪几项及依据（B11 按这里核对）
 COVERAGE_ASPECTS = ("实施", "进度", "组织")
@@ -512,14 +512,13 @@ def floor_line(items: list[dict], limit: int) -> list[str]:
 
 
 def fill_line(budget: float, limit: int) -> str:
-    """预算占上限的比例：长篇把篇幅用足，成稿按上限的 95%～100% 排（longform-budget.md）【推断】。"""
+    """预算占上限的比例：把篇幅用足，成稿按上限的 95%～100% 排（longform-budget.md）【推断】。
+    不论上限多少页都比（2026-12-15 用户定：限多少页就写多少页），原来只比长篇。"""
     share = budget / limit
     low, high = FILL_TARGET
-    if limit <= LONGFORM_MIN_LIMIT:
-        return f"- 预算占上限的 {share:.0%}"
     verdict = ("在目标区间内" if low <= share <= high
                else "偏低：按 longform-budget.md 补足各项预算" if share < low else "超过上限")
-    return f"- 预算占上限的 {share:.0%}，长篇目标 {low:.0%}～{high:.0%}，{verdict}"
+    return f"- 预算占上限的 {share:.0%}，目标 {low:.0%}～{high:.0%}，{verdict}"
 
 
 def card_section(rule_card: dict, items: list[dict]) -> list[str]:

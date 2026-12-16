@@ -26,7 +26,7 @@ from pypdf.errors import PdfReadError
 from pypdf.generic import ArrayObject, DictionaryObject, IndirectObject
 
 from check_qingtian_final import REPORT_FILE
-from consistency_gates import clause_value
+from consistency_gates import clause_value, price_clause
 from docx_effective_format import NS, W, default_paragraph_style_id, paragraph_context, style_roles, visible_text, xml_value
 from file_sizes import size_notes
 from office_bridge import export_pdf_via_office
@@ -34,8 +34,8 @@ from project_cards import (
     FINISHED_DOCX,
     RULE_CARD_FILE,
     TECH_SCOPE,
-    TENDER_SPECIFIED,
     clause_keywords,
+    clause_values_in_text,
     file_sha256,
     load_json,
     load_project,
@@ -45,7 +45,7 @@ from project_cards import (
 from report_page_numbers import (b2_hits, effective_pages, front_allowance, heading_on_page, normalize, office_timeout,
                                  page_limit, pdf_lengths, project_front_pages, project_items)
 from response_matrix import item_heading
-from text_gates import number_tokens
+from text_gates import PRICE_TERM, number_tokens
 from visual_assets import technical_diagram_warnings, visual_dependency_issues
 
 FINISHED_PDF = Path(FINISHED_DOCX).with_suffix('.pdf')
@@ -54,7 +54,7 @@ SCHEMA = 'hfsz-pdf-delivery/1'
 MANUAL_REVIEW_CHECKLIST = (
     '逐页核对全部插图（含总平面图、节点图、进度图）四角及右下角图签，确认无公司名称、Logo、人员姓名或旧项目水印残留',
     '核对技术图（总平面图、横道图、时标网络图、节点详图）在最终 PDF 版心中的标注文字、时标与图例清晰可读',
-    '核对目录页码、边框续接、表格跨页重复表头、无截断漏页；暗标项目核对单黑色版面及无页眉页脚',
+    '核对目录页码（暗标目录不带页码，只核对条目齐全）、边框续接、表格跨页重复表头、无截断漏页；暗标项目核对无页眉页脚页码，单黑色项目核对黑白版面',
     '对照响应矩阵与强制条款，核对重难点、危大工序及转序放行证据均已落入对应正文页',
 )
 # Drop metadata from the page tree and resources as well as the document catalog.
@@ -112,6 +112,7 @@ def docx_index_text(docx: Path) -> list[tuple[str, str]]:
 def check_searchable_index(docx: Path, texts: list[str], image_sources: list[dict]) -> None:
     required = docx_index_text(docx)
     required.extend(('图题', normalize(item['caption'])) for item in image_sources if item.get('caption'))
+    required.extend(('图题', normalize(item['group'])) for item in image_sources if item.get('group'))
     missing = []
     for kind, phrase in dict.fromkeys(required):
         # A TOC entry cannot stand in for a heading missing from the exported body.
@@ -149,9 +150,10 @@ def check_mandatory_evidence(clauses: list[dict], texts: list[str], first_headin
     for clause in clauses:
         label = str(clause.get('id') or '')
         for word in clause_keywords(clause):
-            if normalize(word) not in body_flat:
+            if normalize(word) not in body_flat and not PRICE_TERM.search(word):
                 missing.append(f'{label}关键词“{word}”')
-        if clause.get('type') == TENDER_SPECIFIED:
+        # 和 B9 一致：不出现报价的条款不要求照抄（照抄就写出了“投标报价”），由 B13 扫描核对（v1.1 第 6 步回归）
+        if not clause_values_in_text(clause) or price_clause(clause):
             continue
         numbers, phrase = clause_value(str(clause.get('text') or ''))
         for number, unit in numbers:

@@ -30,7 +30,8 @@ import json
 import re
 from pathlib import Path
 
-from build_response_docx import HEADING_PATTERN, IMAGE_PATTERN, TABLE_CAPTION_PATTERN, strip_markdown_marks
+from build_response_docx import (GALLERY_START_PATTERN, HEADING_PATTERN, IMAGE_PATTERN, TABLE_CAPTION_PATTERN,
+                                  strip_markdown_marks)
 from project_cards import sha256_bytes
 from response_matrix import compact_title, item_path, item_sections, item_tables, matrix_items, section_heading
 from row_locks import MATRIX_CARD, cited_contents, row_deps
@@ -201,13 +202,22 @@ def item_section_issues(project_dir: Path, state: dict, inputs: dict, no: int, t
             if (status := section_status(project_dir, state, inputs, no, sec_no))["status"] != "confirmed"]
 
 
+def caption_of(line: str) -> str | None:
+    """一行里的表题（table-caption 标记）、图题（图片说明文字）或组图题（gallery-start: 图 N-k ……）。"""
+    match = TABLE_CAPTION_PATTERN.fullmatch(line) or IMAGE_PATTERN.fullmatch(line)
+    if match:
+        return match[1]
+    gallery = GALLERY_START_PATTERN.fullmatch(line)
+    return gallery[1] if gallery and gallery[1] else None
+
+
 def caption_titles(text: str) -> list[str]:
-    """稿里的表题（table-caption 标记）、图题（图片说明文字）和标题，去掉 Markdown 标记和空格。"""
+    """稿里的表题、图题、组图题和标题，去掉 Markdown 标记和空格。"""
     titles = []
     for line in map(str.strip, text.splitlines()):
-        match = TABLE_CAPTION_PATTERN.fullmatch(line) or IMAGE_PATTERN.fullmatch(line)
+        caption = caption_of(line)
         heading = HEADING_PATTERN.fullmatch(line)
-        found = match[1] if match else heading[2] if heading else None
+        found = caption if caption else heading[2] if heading else None
         if found:
             titles.append(compact_title(strip_markdown_marks(found)))
     return titles
@@ -237,10 +247,9 @@ CAPTION_NUMBER = re.compile(r"(\d+)\s*[-－–—]\s*(\d+)(?:\s*[-－–—]\s*(
 
 
 def captions_in_order(text: str) -> list[str]:
-    """稿里按出现顺序的表题（table-caption 标记）和图题（图片说明文字），去掉 Markdown 标记。"""
-    found = (TABLE_CAPTION_PATTERN.fullmatch(line) or IMAGE_PATTERN.fullmatch(line)
-             for line in map(str.strip, text.splitlines()))
-    return [strip_markdown_marks(match[1]).strip() for match in found if match]
+    """稿里按出现顺序的表题、图题和组图题，去掉 Markdown 标记。组图里每张的短图名不带编号，不参与编号。"""
+    found = (caption_of(line) for line in map(str.strip, text.splitlines()))
+    return [strip_markdown_marks(caption).strip() for caption in found if caption]
 
 
 # 每类（图、表）记上一条应有的编号 (k, j) 和它实际写的 k；j 只有组图才有。

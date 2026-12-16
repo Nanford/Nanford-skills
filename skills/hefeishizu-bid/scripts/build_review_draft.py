@@ -6,14 +6,16 @@ INPUT: <project>/project-state.json（锁定格式经 build_response_docx 从项
        本机 Word 或 WPS（计页和导出 PDF，没有就只出 DOCX）。
 OUTPUT: review/审阅稿/NN-<评审内容原文>.docx、同名 .pdf；review/审阅稿/NN.json 记录稿件指纹、页数、预算和偏差，
         以及中间稿里的图、表张数；build_review() 和命令行的一段说明，预算 10 页以上、平均每 10 页不到一张图或表的
-        另提示图表偏少（长篇对照复盘 2026-12-09，用户定 g，只提示）。
+        另提示图表偏少（长篇对照复盘 2026-12-09，用户定 g，只提示）；格式打开图文模式（暗标）的改按每页一张图提示（组图每张都算，2026-12-16 用户定 B）
+        （blind-visual.md 第四节，v1.1，只提示）。
 POS: 给用户逐项审阅、给 agent 试排校准用（references/longform-budget.md 第五节；图表偏少的提示见 visual-layout.md）。
      只读中间稿，不改状态，不是门禁，也不是任何阶段的完成条件。成品只在 output/ 出一份，审阅稿放 review/，免得阶段 8 扫到两份施组。审阅稿的页数是
      单项单独排版的结果，和整份成品里这一项的页数会有出入（另起页、图表跨页），校准看趋势，不当成品页数。
 
 review/审阅稿/NN.json:
   {"schema": "hfsz-review-draft/1", "item": N, "title", "draft_sha256", "docx", "pdf" | null, "pages" | null,
-   "counted_by", "budget_pages" | null, "figures", "tables", "built_at"}
+   "counted_by", "budget_pages" | null, "figures", "tables", "rich_visuals"（v1.1，图文模式时按每页一张图提示）,
+   "built_at"}
 """
 
 from __future__ import annotations
@@ -25,6 +27,7 @@ import sys
 from pathlib import Path
 
 from build_response_docx import build_response_docx
+from docx_font_profiles import format_field_value, project_document_format
 from office_bridge import export_pdf_via_office
 from project_cards import file_sha256, load_project, now_text
 from pypdf import PdfReader
@@ -38,6 +41,10 @@ CALIBRATE_SHARE = 0.10  # 偏差超过 10% 时提示调整后面各项的预算�
 # 条形图、规划底图落点）：对照的别家成品 43 张图里 33 张是换个项目也能用的流程卡和简笔断面（长篇对照复盘，用户定 g）
 SPARSE_MIN_PAGES = 10
 PAGES_PER_VISUAL = 10
+# 图文模式（暗标，v1.1）：每页一到两张图，组图每张都算（blind-visual.md 第四节；2026-12-16 用户看过入围暗标施组后定 B，
+# 原来 12-15 定的每 1.5～2 页一张），按下限每页一张提示；只数图不数表，只提示
+RICH_FIGURES_PER_PAGE = 1
+RICH_MIN_PAGES = 1
 IMAGE_LINE = re.compile(r"^\s*!\[[^\]]*\]\([^)]+\)\s*$")
 # 表按 Markdown 分隔行计，要带竖线，单独一行 --- 是分隔线不是表
 TABLE_RULE = re.compile(r"^(?=[^|]*\|)\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?\s*$")
@@ -70,6 +77,9 @@ def deviation_line(pages: int | None, budget: float | int | None) -> str:
         return "没有计页：本机 Word/WPS 不可用时，请用户打开审阅稿看页数"
     if not isinstance(budget, (int, float)) or budget <= 0:
         return f"审阅稿 {pages} 页；本项没有预算页数，不比较"
+    if pages - 1 < budget < pages:
+        # 计页按整页，末页往往没排满：预算 2.5 页的项只会排成 2 页或 3 页，排成 3 页不算超（v1.1 第 6 步回归）
+        return f"审阅稿 {pages} 页（末页可能没排满），本项预算 {budget:g} 页，在预算附近【推断】"
     share = (pages - budget) / budget
     verdict = ("偏差超过 10%：按 longform-budget.md 第五节调整后面各项的预算，改矩阵要重新确认大纲"
                if abs(share) > CALIBRATE_SHARE else "在预算附近")
@@ -82,8 +92,16 @@ def visual_counts(text: str) -> tuple[int, int]:
     return (sum(bool(IMAGE_LINE.match(line)) for line in lines), sum(bool(TABLE_RULE.match(line)) for line in lines))
 
 
-def density_line(figures: int, tables: int, budget: float | int | None) -> str:
+def density_line(figures: int, tables: int, budget: float | int | None, rich: bool = False) -> str:
     counted = f"本项 {figures} 张图、{tables} 张表"
+    if rich:
+        # 按整张算：预算 2.5 页约要 1 张，已有 1 张就不提示（原来按 1.25 张比，提示“约要 1 张”自相矛盾，v1.1 第 6 步回归）
+        if not isinstance(budget, (int, float)) or budget < RICH_MIN_PAGES or \
+                figures >= int(budget * RICH_FIGURES_PER_PAGE):
+            return counted
+        return (f"{counted}，预算 {budget:g} 页，图文模式默认每页一到两张图（组图每张都算），本项至少约 "
+                f"{int(budget * RICH_FIGURES_PER_PAGE)} 张：按 blind-visual.md 第四节补本章该有的场景图组图、流程图或数据图；"
+                "画错的图不如不放（只提示）【推断】")
     if not isinstance(budget, (int, float)) or budget < SPARSE_MIN_PAGES or \
             figures + tables >= budget / PAGES_PER_VISUAL:
         return counted
@@ -123,11 +141,13 @@ def build_review(project_dir: Path, no: int, *, office: str = "auto", pdf: bool 
         if pdf_pages is not None:
             pages, counted_by = pdf_pages, f"{exported}（导出 PDF 计页）"
     figures, tables = visual_counts(draft.read_text(encoding="utf-8"))
+    locked = project_document_format(draft)
     record = {"schema": RECORD_SCHEMA, "item": no, "title": title, "draft_sha256": file_sha256(draft),
               "docx": docx.relative_to(project_dir).as_posix(),
               "pdf": pdf_path.relative_to(project_dir).as_posix() if exported else None,
               "pages": pages, "counted_by": counted_by, "budget_pages": items[no].get("pages"),
-              "figures": figures, "tables": tables, "built_at": now_text()}
+              "figures": figures, "tables": tables,
+              "rich_visuals": bool(locked and format_field_value(locked, "rich_visuals")), "built_at": now_text()}
     (folder / f"{no:02d}.json").write_text(json.dumps(record, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     return record
 
@@ -137,7 +157,8 @@ def result_text(record: dict, pdf_wanted: bool) -> str:
              f"PDF：{record['pdf']}" if record["pdf"] else ("PDF 没有导出：本机 Word/WPS 不可用或导出失败" if pdf_wanted
                                                           else "没有导出 PDF（--no-pdf）"),
              deviation_line(record["pages"], record["budget_pages"]),
-             density_line(record.get("figures", 0), record.get("tables", 0), record["budget_pages"]),
+             density_line(record.get("figures", 0), record.get("tables", 0), record["budget_pages"],
+                          bool(record.get("rich_visuals"))),
              f"计页：{record['counted_by']}",
              "审阅稿只给用户看和试排校准用，不是成品，不放进 output/；用户确认仍按 --check-item、--confirm-item。"]
     return "\n".join(lines)

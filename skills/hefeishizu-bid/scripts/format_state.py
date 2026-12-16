@@ -11,7 +11,11 @@ OUTPUT: composed candidate format plus three-column diff rows ("所选 / 招标�
 POS: state layer behind render_format_sample --project and prepare_project. Pure logic, no
      rendering. Priority follows design D7: 招标文件 > 开工所选 > 新项目默认预设 F7. Tender requirements are
      always laid over the user's own selection (format_selection), never over a previous tender
-     result, so a later 补遗 that drops a field returns it to the user's choice.
+     result, so a later 补遗 that drops a field returns it to the user's choice. A blind tender also proposes
+     图文模式=是 (rich_visuals, 2026-12-15 用户定) and 单黑色=否 (colour) as a suggestion the user chooses on
+     (single_black, 2026-12-16 用户定) unless the user's selection or the tender already set them; frames turn black
+     and title-bar fills go only when the result is 单黑色;
+     the user declines with --set 图文模式=否 and a tender that limits pictures writes it as a 要求.
 
 project-state.json keys owned here:
   format_selection  用户自己的格式选择（开工所选及之后的自定义），招标文件覆盖以它为底
@@ -114,10 +118,13 @@ def current_tender(state: dict) -> dict | None:
 
 
 def with_blind_mode_defaults(settings: dict) -> dict:
-    """决策 2A 及暗标单黑色规则：暗标不设页码、默认单黑色框线并关闭彩色标题条底纹。"""
+    """决策 2A 及暗标单黑色规则：暗标不设页码、默认单黑色框线并关闭彩色标题条底纹；
+    暗标默认打开图文模式，用户没表态时按建议开，用户另设的照用户的（2026-12-15 用户定）。"""
     if settings.get("blind_mode") is not True:
         return settings
     updates = {}
+    if "rich_visuals" not in settings:
+        updates["rich_visuals"] = True
     if "require_page_numbers" not in settings:
         updates["require_page_numbers"] = False
     if "frame_color" not in settings:
@@ -238,22 +245,44 @@ def _tender_overlay(selection: dict, tender: dict) -> tuple[dict, dict, list[dic
     blind = values.get("blind_mode", selection["blind_mode"])
     if blind:
         reason = sources.get("blind_mode", selection["sources"]["blind_mode"])
+        # 随暗标的几行，出处写“暗标依据：……”，不直接抄暗标模式的出处：那里是“招标文件要求：……”，抄过来
+        # 像是招标文件要求了这一行（v1.1 第 6 步回归：“图文模式”一行被读成招标文件要求图文并茂）
+        basis = f"暗标依据：{reason}"
         if selection["require_page_numbers"] and "require_page_numbers" not in by_field:
             # 暗标轨道一律不设页眉页脚页码（决策 2A）；招标文件明确要求页码的，交给 normalize 报冲突。
             values["require_page_numbers"] = False
             sources["require_page_numbers"] = f"暗标不设页码（决策 2A；暗标依据：{reason}）"
             rows.append({"field": "require_page_numbers", "selected": True, "tender": None,
-                         "kind": "随暗标", "source": reason, "outcome": "随暗标关闭"})
-        if selection["frame_color"] != "000000" and "frame_color" not in by_field:
+                         "kind": "随暗标", "source": basis, "outcome": "随暗标关闭"})
+        if "single_black" not in selection and "single_black" not in by_field:
+            # 招标文件没写单黑色的，请用户选，建议彩色（2026-12-16 用户定）：一份合肥暗标入围施组全彩【推断】；
+            # 暗标通知据转述要求图表框图单黑色，原文没取得。招标文件写了的由阶段 2 作为要求写进 tender-format.json
+            values["single_black"] = False
+            sources["single_black"] = f"招标文件没写，建议彩色，用户可选单黑色（暗标依据：{reason}）"
+            rows.append({"field": "single_black", "selected": False, "tender": None, "kind": "随暗标",
+                         "source": ("建议，不是招标文件要求；招标文件没写单黑色，一份合肥暗标入围施组为全彩；"
+                                    f"暗标通知据转述要求图表框图单黑色，原文未取得（{basis}）"),
+                         "outcome": "彩色（建议，请用户选）"})
+        # 框线转黑、关底纹只跟单黑色走（原来随暗标一律如此；2026-12-16 用户定彩色时保留所选版式）
+        black = values["single_black"] if "single_black" in values else selection.get("single_black", True)
+        if black and selection["frame_color"] != "000000" and "frame_color" not in by_field:
             values["frame_color"] = "000000"
             sources["frame_color"] = f"暗标单黑色要求（暗标依据：{reason}）"
             rows.append({"field": "frame_color", "selected": selection["frame_color"], "tender": None,
-                         "kind": "随暗标", "source": reason, "outcome": "随暗标转为黑色"})
-        if selection["title_bar_fill"] is not None and "title_bar_fill" not in by_field:
+                         "kind": "随暗标", "source": basis, "outcome": "随单黑色转为黑色"})
+        if black and selection["title_bar_fill"] is not None and "title_bar_fill" not in by_field:
             values["title_bar_fill"] = None
-            sources["title_bar_fill"] = f"暗标不设彩色底纹（暗标依据：{reason}）"
+            sources["title_bar_fill"] = f"单黑色不设底纹（暗标依据：{reason}）"
             rows.append({"field": "title_bar_fill", "selected": selection["title_bar_fill"], "tender": None,
-                         "kind": "随暗标", "source": reason, "outcome": "随暗标关闭"})
+                         "kind": "随暗标", "source": basis, "outcome": "随暗标关闭"})
+        if "rich_visuals" not in selection and "rich_visuals" not in by_field:
+            # 暗标是评委自己看，建议图文并茂（blind-visual.md）；只是建议：用户用 --set 图文模式=否 表态后不再提，
+            # 招标文件限制插图的，阶段 2 把“图文模式=否”作为要求写进 tender-format.json（2026-12-15 用户定）
+            values["rich_visuals"] = True
+            sources["rich_visuals"] = f"暗标建议图文并茂，用户可改（暗标依据：{reason}）"
+            rows.append({"field": "rich_visuals", "selected": False, "tender": None,
+                         "kind": "随暗标", "source": f"建议，不是招标文件要求（{basis}）",
+                         "outcome": "随暗标开启（建议，可改）"})
     return values, sources, rows
 
 
