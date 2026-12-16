@@ -35,7 +35,7 @@ v1.0 第 6b 步真实招标文件冒烟发现、当时没修的问题（v1.0 时
 
 | 路径 | 职责 | 产出 |
 |---|---|---|
-| `SKILL.md` | 路由主文件：安装与更新（每个会话一次的只读更新检查）、角色与范围、两层规则与优先级、开工四问、评审轨道、阶段流程、硬停止、门禁、参考文件索引 | AI 执行规则（细则按需加载）；头部 `metadata.version` 是唯一版本号 |
+| `SKILL.md` | 路由主文件：安装与更新（ZIP 和手动副本用 `scripts/check_update.py`，GitHub CLI 副本沿用原工具，每个会话只读检查一次）、角色与范围、两层规则与优先级、开工四问、评审轨道、阶段流程、硬停止、门禁、参考文件索引 | AI 执行规则（细则按需加载）；头部 `metadata.version` 是唯一版本号 |
 | `LICENSE` | 版权与非商业授权声明（All Rights Reserved，禁止未经许可商用与二次打包售卖） | 随分享包分发 |
 | `CHANGELOG.md` | 版本记录：每版改动、安装位置和本地 tag `hefeishizu-bid-vX.Y` | 打包前先记这一版 |
 | `references/` | 按阶段读取的参考卡片，见 `references/DIRECTORY.md` | 红线表、合肥规则汇编、门禁目录、阶段 0～8 细则、类别知识卡（`references/category-cards/`） |

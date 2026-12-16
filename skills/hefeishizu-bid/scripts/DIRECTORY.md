@@ -14,6 +14,7 @@
 
 | 脚本 | 阶段 | 职责 |
 |---|---|---|
+| `check_update.py` | 启用时 | ZIP、手动安装的正式版只读检查 GitHub 版本。用户同意后用 `--update --expected-version` 核对目标、校验归档、备份并整目录换版，保留 WorkBuddy 安装记录。开发版、测试版和 GitHub CLI 管理的副本跳过 |
 | `check_env.py` | 开工前 | 环境自检，只读：查 Python 版本（下限 3.10 从代码推出，实测 3.13 和 3.14）、`requirements.txt` 里每个包的版本并真的导入一次、Word 或 WPS、Excel 或 WPS 表格（只查注册表，不启动程序）、PATH 上的 soffice、读图纸文字用的 ezdxf 和 ODA File Converter（可选，只找不运行）、PDF 图纸取规划底图用的 pypdfium2（可选）、UTF-8 模式；缺必需项时退出码 1，给出装到当前 Python 的命令和影响，可选项只提示；探测失败或控制台编码不对时不崩 |
 | `triage_tender_pack.py` | 0A（摸底分拣与素材规划） | 只读扫描一个或多个发标人原始文件/目录：按对施组的用途和抽离层级分类（核心必抽离素材、高价值优先图纸、备查施工详图索引、隔离最高投标限价、忽略噪声）；自动识别图纸答疑/审图答复/Word 设计说明；预警缺失招标主文、未解压压缩包、跨目录同名冲突与疑似扫描件（不静默丢弃）；仅在内存中计算脱敏单位工程占比（%）辅助阶段 2 判主类别，零金额落盘；输出 `triage-report.md/.json` 供用户确认后直接喂给 `prepare_project.py --from-triage` |
 | `docx_font_profiles.py` | 0、6 | 读取格式预设、解析锁定字段。正文和各级标题分别设置。表格及图表题可分别指定字体、字号和行距，缺省沿用正文。支持中文字号和单倍写法，各字段记录出处；`chapter_page_breaks` 控制各章另起一页；可选开关 `rich_visuals`（图文模式）不设等于否、不写进预设，只能在暗标模式下打开（v1.1）；可选开关“整节带框”（framed_sections）不限轨道，不设等于否 |

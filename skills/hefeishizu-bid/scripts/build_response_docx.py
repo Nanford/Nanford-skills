@@ -9,6 +9,7 @@
     只让新文件和一级标题（各章）另起一页，二级以下接排（长篇默认 F7）；
   * 表格统一（长篇第 3 步，用户定）：黑色细线、不加底色、表头加粗居中；text-color 表文样式照 text 排；
   * 每格都不超过 80 字的数据行不跨页（cantSplit），首列条目不被拆到两页，PDF 检索项完整；更长的行仍可跨页（v1.1）；
+  * 带组图题的组图连同短图名和组图题放进一个无框线、不跨页的单格外壳，图名行和组图题不会落到下一页（v1.1.1）；
   * 暗标模式不生成页眉页脚，也不接受页眉文字；
   * 标题只靠样式定格式，文字不加直接格式，Word 更新目录时条目才按目录样式排；
     所有样式显式关闭斜体（默认模板的 Heading 4 自带斜体）；
@@ -513,6 +514,21 @@ def set_table_geometry(table, widths: list[float], *, repeat_header: bool = True
     table._tbl.tblPr.append(borders)
 
 
+def make_unbreakable_shell(table) -> None:
+    """组图外壳：无框线、单元格无内边距（里面的组图表照同一版心宽排，不出框），唯一一行不跨页。
+    行内不跨页（cantSplit）WPS 和 Word 都认，嵌套表格行之间的“与下段同页”WPS 不认，所以整组放进一行。"""
+    for edge in table._tbl.tblPr.find(qn("w:tblBorders")):
+        edge.set(qn("w:val"), "nil")
+    margins = OxmlElement("w:tblCellMar")
+    for side in ("top", "left", "bottom", "right"):
+        edge = OxmlElement(f"w:{side}")
+        edge.set(qn("w:w"), "0")
+        edge.set(qn("w:type"), "dxa")
+        margins.append(edge)
+    table._tbl.tblPr.insert_element_before(margins, "w:tblLook")
+    table.rows[0]._tr.get_or_add_trPr().append(OxmlElement("w:cantSplit"))
+
+
 def shade_cell(cell, fill: str) -> None:
     """单元格浅底：彩色项目的组图图名格（2026-12-16 用户定 B）；单黑色项目不调用。"""
     tc_pr = cell._tc.get_or_add_tcPr()
@@ -967,12 +983,20 @@ class MarkdownRenderer:
             picture.height = cap
 
     def _captioned_gallery(self, images: list, group: str) -> None:
-        """带组图题的组图：每排一行图、下面一行短图名，整组的编号图题排在表下（图题在图下）。"""
+        """带组图题的组图：每排一行图、下面一行短图名，整组的编号图题排在表下（图题在图下）。
+        整组（图、短图名、组图题）放进一个无框线、整行不跨页的单格外壳：WPS 不认嵌套表格各行之间的“与下段同页”，
+        整节带框时图名行和组图题会被挤到下一页页首（v1.1 回归：图 2-3、2-4 的图名行和图 2-10 的组图题）。"""
         columns = GROUP_COLUMNS.get(len(images))
         if columns is None:
             raise ValueError(f"带组图题的组图须为 2、3、4、6 或 8 张（现在 {len(images)} 张）：一排最多四张，排不齐的拆组")
         rows = [images[n:n + columns] for n in range(0, len(images), columns)]
-        table = self.document.add_table(rows=2 * len(rows), cols=columns)
+        shell = self.document.add_table(rows=1, cols=1)
+        set_table_geometry(shell, [1.0], repeat_header=False)
+        make_unbreakable_shell(shell)
+        holder = shell.cell(0, 0)
+        table = holder.add_table(rows=2 * len(rows), cols=columns)
+        for empty in list(holder.paragraphs):  # 单元格自带的空段和 add_table 补的空段都去掉，组图题当外壳的最后一段
+            holder._tc.remove(empty._p)
         set_table_geometry(table, [1.0] * columns, repeat_header=False)
         fill = None if format_value("single_black") else CAPTION_CELL_FILL
         pending_break = self._consume_break()
@@ -993,7 +1017,7 @@ class MarkdownRenderer:
                 name_cell._tc.remove(name_cell.paragraphs[0]._p)  # 去掉单元格自带的空段，只留图名
                 if fill:
                     shade_cell(name_cell, fill)
-        add_caption(self.document, group)
+        add_caption(holder, group)
         self.rendered_any_block = True
         self.last_heading_level = None
 

@@ -11,7 +11,7 @@
 
 ## 零、安装和环境自检
 
-本 Skill 是一个完整的目录，整体复制到 Agent 的 skills 目录就能用，不依赖别的 Skill。路径可以带中文和空格。正式版也可以用 GitHub CLI 从发布目录安装，这样装的能检查和拉取更新，见 `installation.md`。
+本 Skill 可通过 WorkBuddy 导入正式 ZIP、整体复制到 Agent 的 skills 目录或用 GitHub CLI 安装。路径可以带中文和空格。首次启用时检查更新，收到明确同意后才换版，详见 `installation.md`。
 
 开工前先跑一次自检。它只读，不改文件，不碰项目资料：
 

@@ -215,7 +215,7 @@
 
 ### hefeishizu-bid
 
-面向青天大模型评审的**长篇**施工组织设计 Skill，当前版本为 **1.1**。招标文件允许施组写到 100 页以上（常见 200 页、500 页）时用它：按评审内容分章、分节写出可溯源、可量化、可复核的施组，篇幅按预算用足而不超限、不注水；逐节、逐项自查确认，成品阶段跑格式与内容门禁、逐页检查交付 PDF，最后出提交前清单。1.1 起篇幅上限在 100 页及以内的项目点名本 Skill 也能用，同样按上限写足（一般仍用 qingtian-bid）；暗标项目走图文模式，场景效果图由 Agent 调出图工具自动生成，排组图、左文右图，招标文件没要求单黑色的建议彩色；用户提供参考施组时，先解析它的版式再照着排（可整节带框）。已在 200 页上限的项目和一份 50 页暗标项目上本机回归，500 页还没有实测；成稿交付前须人工逐页核对。
+面向青天大模型评审的**长篇**施工组织设计 Skill，当前版本为 **1.1.1**。WorkBuddy 导入 ZIP 后支持在对话中更新。招标文件允许施组写到 100 页以上（常见 200 页、500 页）时用它：按评审内容分章、分节写出可溯源、可量化、可复核的施组，篇幅按预算用足而不超限、不注水；逐节、逐项自查确认，成品阶段跑格式与内容门禁、逐页检查交付 PDF，最后出提交前清单。1.1 起篇幅上限在 100 页及以内的项目点名本 Skill 也能用，同样按上限写足（一般仍用 qingtian-bid）；暗标项目走图文模式，场景效果图由 Agent 调出图工具自动生成，排组图、左文右图，招标文件没要求单黑色的建议彩色；用户提供参考施组时，先解析它的版式再照着排（可整节带框）。已在 200 页上限的项目和一份 50 页暗标项目上本机回归，500 页还没有实测；成稿交付前须人工逐页核对。
 
 [Skill 入口](skills/hefeishizu-bid/SKILL.md) · [单独安装与更新](skills/hefeishizu-bid/references/installation.md) · [版本记录](skills/hefeishizu-bid/CHANGELOG.md)
 
@@ -336,6 +336,10 @@ gh skill install Nanford/Nanford-skills skills/qingtian-bid --agent claude-code 
 
 ### 单独安装 hefeishizu-bid
 
+WorkBuddy 用户在「技能 → 添加技能 → 上传技能」选择 v1.1.1 或更高版本的正式 ZIP。启用后新开对话，每个会话第一次使用时会检查是否有新版。回复“更新”即可备份并安装新版，新开对话后生效。只需首次导入，无需 GitHub CLI。早期普通 ZIP 用户需先换装一次。
+
+Codex 和 Claude Code 也可选择下列 GitHub CLI 命令安装。
+
 ```powershell
 gh skill install Nanford/Nanford-skills skills/hefeishizu-bid --agent codex --scope user
 gh skill install Nanford/Nanford-skills skills/hefeishizu-bid --agent claude-code --scope user
@@ -343,9 +347,9 @@ gh skill install Nanford/Nanford-skills skills/hefeishizu-bid --agent claude-cod
 
 也可把这句话发给 Agent：“请从 Nanford/Nanford-skills 的 skills/hefeishizu-bid 单独安装 Skill，为当前 Agent 做用户级安装并保留 GitHub 更新跟踪。”
 
-安装后开启新会话。依赖和环境自检见 Skill 目录里的 `requirements.txt` 和 `scripts/check_env.py`。首次使用时，Skill 会在 GitHub CLI 可用且有安装来源记录时检查是否有更新，看到提醒可回复“更新 hefeishizu-bid”。正在编的项目建议编完再更新。[更新命令和旧版迁移方法](skills/hefeishizu-bid/references/installation.md)
+安装后开启新会话。依赖和环境自检见技能目录里的 `requirements.txt` 和 `scripts/check_env.py`。GitHub CLI 安装的副本沿用 CLI 的来源跟踪。正在编制的项目建议完成后再换版。详见[更新和旧版迁移方法](skills/hefeishizu-bid/references/installation.md)。
 
-维护时从独立仓库的发版 tag（`hefeishizu-bid-v<版本号>`）同步 `skills/hefeishizu-bid/` 和本页的当前版本，原样同步，不在这里另改，再推送到 GitHub `main`。只同步正式版：更新检查比较该目录的 Git 版本，目录有任何改动都会提醒已安装的用户更新，其他 Skill 的改动不会触发。当前按默认分支分发；如果仓库以后使用 tag 或 GitHub Releases，`gh skill install` 会先取最新的那个，发布更新时须确认它包含新版 Skill。
+正式版由独立仓库的发版标签 `hefeishizu-bid-v<版本号>` 原样同步到 `skills/hefeishizu-bid/`，同时更新本页的版本号。ZIP 和手动安装的副本检查 `main` 分支的 `metadata.version`，只有版本号升高才提示更新。每次发布都要提高正式版本号，获授权后再推送。
 
 ### 电商工作流安装
 
