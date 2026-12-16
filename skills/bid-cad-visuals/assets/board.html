@@ -1,0 +1,201 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src blob:; script-src 'unsafe-inline'; style-src 'unsafe-inline'">
+<title>图筑 · 配图排版</title>
+<style>
+*{box-sizing:border-box}body{margin:0;color:#1a3340;background:#edf2f3;font:15px/1.65 "Microsoft YaHei",sans-serif}
+main{width:min(1280px,94vw);margin:4vh auto}header{display:flex;justify-content:space-between;align-items:center;gap:14px}
+h1{font-size:clamp(21px,3vw,34px);margin:0}small{color:#196866;font-weight:bold;letter-spacing:.12em}
+p{margin:.7em 0 1em}button,.file{border:1px solid #c3d1d5;background:white;color:#234451;padding:9px 15px;border-radius:5px;cursor:pointer;font:inherit}
+button:disabled{opacity:.43;cursor:default}button[aria-pressed=true],#save{color:white;background:#135e60;border-color:#135e60}#save{white-space:nowrap}
+.file:focus-within,button:focus-visible{outline:3px solid #faa746}.file input{position:absolute;width:1px;height:1px;opacity:0}
+#tools{display:flex;flex-wrap:wrap;gap:8px}#status{color:#325a65}canvas{background:#fff;width:100%;height:auto;display:block;border:1px solid #bbcdd0}
+#review:not([hidden]){display:flex;align-items:center;gap:16px;flex-wrap:wrap;margin-top:12px;padding:12px;background:#fff;border:1px solid #cbd9dc}
+#loupe{width:min(100%,320px);background:#edf2f3}#review div{flex:1 1 320px;overflow-wrap:anywhere}
+#detail{font-size:14px;color:#365766;margin:.2em 0 .6em}#observation{width:100%;padding:8px;font:inherit;border:1px solid #93a9b0}
+#confirm{margin-top:8px;padding:5px 12px}#record{margin-top:12px}
+</style>
+<main>
+<header><div><small>图筑　/　本地排版</small><h1></h1></div><button id="save" disabled>导出 PNG</button></header>
+<p id="hint"></p><div id="tools"></div>
+<section id="review" hidden>
+  <canvas id="loupe" width="320" height="168" aria-label="原图落点放大，十字线中心为引线端点"></canvas>
+  <div><strong id="subject"></strong><p id="detail"></p>
+    <input id="observation" aria-label="实际所见与相邻参照" placeholder="记录十字中心的实际构件及相邻参照，无法辨认时保留待核" maxlength="180">
+    <button id="confirm" disabled>确认部位和图注相符</button>
+  </div>
+</section>
+<p id="status" role="status"></p><canvas id="board"></canvas>
+<button id="record" hidden disabled>保存本地落点记录</button>
+</main>
+<script>
+"use strict";
+const config=/*BOARD_CONFIG*/;
+const {mode,labels,gray,demo,title}=config, phases=mode==="phases";
+const $=s=>document.querySelector(s), canvas=$("#board"), ctx=canvas.getContext("2d");
+const cols=labels.length===2||labels.length===4?2:3;
+const images=Array(phases?labels.length:1).fill(null), points=labels.map(()=>null), buttons=[];
+const colors=["#ba580f","#1766ac","#b73b43","#16866f","#8450ab","#826b2e"];
+let active=0;
+$("h1").textContent=title+(demo?" · 合成示例":"");
+$("#hint").textContent=(phases?"按阶段分别载入已核准的同机位底图。":"对照核对单选择编号，点击目标，再核对原图局部。移点须重核，更换底图清空全部记录。")
+  +" 仅在本机处理，刷新后清空。"+(gray?"导出使用灰度。":"");
+canvas.width=phases?cols*960:2400;
+const topCount=labels.length<=3?labels.length:Math.ceil(labels.length/2);
+canvas.height=phases?Math.ceil(labels.length/cols)*620+64:1350+(topCount===labels.length?104:208)+64;
+const W=canvas.width,H=canvas.height;
+function write(t,x,y,size,color,width){
+  ctx.fillStyle=color;ctx.font='600 '+size+'px "Microsoft YaHei",sans-serif';
+  ctx.textAlign="center";ctx.textBaseline="middle";ctx.fillText(t,x,y,width);
+}
+// 等比完整显示底图。标注点必须落在原图可见范围，留白不接收落点。
+function photo(img,x,y,w,h){
+  ctx.fillStyle="#edf2f4";ctx.fillRect(x,y,w,h);
+  if(!img){write("待载入底图",x+w/2,y+h/2,phases?36:58,"#738690",w);return null}
+  const s=Math.min(w/img.width,h/img.height), dw=img.width*s,dh=img.height*s;
+  const rect=[x+(w-dw)/2,y+(h-dh)/2,dw,dh];
+  ctx.drawImage(img,...rect);return rect;
+}
+const radius=14;
+function pin(i,x,y,w){
+  const color=gray?"#222":colors[i],pt=points[i];
+  if(pt){
+    // 引线止于空心圈，中心露出原图。编号留在文字栏，避免遮住细小构件。
+    const k=radius/Math.hypot(pt.x-x,pt.y-y);
+    for(const [stroke,width] of [["white",9],[color,5]]){
+      ctx.strokeStyle=stroke;ctx.lineWidth=width;ctx.beginPath();ctx.moveTo(x,y);
+      ctx.lineTo(pt.x+(x-pt.x)*k,pt.y+(y-pt.y)*k);ctx.stroke();
+      ctx.beginPath();ctx.arc(pt.x,pt.y,radius,0,2*Math.PI);ctx.stroke();
+    }
+  }
+  ctx.fillStyle=gray?"#191919":"#192f40";ctx.fillRect(x-w/2,y-39,w,78);
+  ctx.fillStyle=color;ctx.fillRect(x-w/2,y-39,14,78);
+  write((i+1)+"  "+labels[i],x,y,43,"white",w-46);
+}
+let bounds=null;
+// 从等比缩放后的内容框反算原图像素。放大图直接读底图，不含引线或圈。
+function pixel(pt){
+  const [l,t,w,h]=bounds,img=images[0];
+  return {x:Math.floor((pt.x-l)*img.width/w),y:Math.floor((pt.y-t)*img.height/h)};
+}
+function inspectPoint(){
+  const cue=config.cues[active],pt=points[active],note=$("#observation");
+  $("#subject").textContent=(active+1)+" "+labels[active]+"　｜　"+cue.zone;
+  $("#detail").textContent=cue.show+"。引线目标　"+(cue.target||"请从原图中辨认具体构件");
+  note.disabled=!pt;note.value=pt?.observation||"";
+  $("#confirm").disabled=!note.value.trim()||pt?.confirmed;
+  const lens=$("#loupe"),c=lens.getContext("2d"),cx=lens.width/2,cy=lens.height/2;
+  c.clearRect(0,0,lens.width,lens.height);
+  if(!pt)return;
+  const {x,y}=pixel(pt),img=images[0];
+  c.drawImage(img,cx-3*(x+.5),cy-3*(y+.5),img.width*3,img.height*3);
+  for(const [stroke,width] of [["white",5],["#173d50",2]]){
+    c.strokeStyle=stroke;c.lineWidth=width;c.beginPath();
+    for(const d of [-1,1]){
+      c.moveTo(cx+d*7,cy);c.lineTo(cx+d*21,cy);
+      c.moveTo(cx,cy+d*7);c.lineTo(cx,cy+d*21);
+    }
+    c.stroke();
+  }
+  $("#detail").textContent+="　原图 ("+x+", "+y+")";
+}
+function refreshReview(){
+  buttons.forEach((b,i)=>{
+    b.setAttribute("aria-pressed",String(active===i));
+    b.textContent=(i+1)+" "+labels[i]+(points[i]?.confirmed?" ✓":points[i]?" · 待核":"");
+  });
+  const missing=images.filter(x=>!x).length, pending=phases?0:points.filter(p=>!p?.confirmed).length;
+  $("#save").disabled=$("#record").disabled=missing>0||pending>0;
+  $("#status").textContent=missing?"尚缺 "+missing+" 张底图。":pending?"尚有 "+pending+" 个部位未核对。":"请复核成图、编号、引线和配色后导出。";
+}
+function paint(){
+  ctx.fillStyle="white";ctx.fillRect(0,0,W,H);
+  if(phases){
+    images.forEach((img,i)=>{
+      const x=(i%cols)*960,y=Math.floor(i/cols)*620;
+      photo(img,x+5,y+5,950,534);
+      write((i+1)+"　"+labels[i],x+480,y+577,40,"#172f40",930);
+    });
+  } else {
+    bounds=photo(images[0],0,104,W,1350);
+    const top=topCount;
+    for(const [start,n,y] of [[0,top,52],[top,labels.length-top,H-116]]){
+      const ids=Array.from({length:n},(_,i)=>i+start);
+      // 同侧按锚点横坐标排布，尽量减少引线交叉，编号仍与核对单一致。
+      ids.sort((a,b)=>(points[a]?.x??W)-(points[b]?.x??W));
+      ids.forEach((id,i)=>pin(id,(i+.5)*W/n,y,Math.min(W/n-26,890)));
+    }
+  }
+  ctx.fillStyle="#eef3f5";ctx.fillRect(0,H-64,W,64);
+  const foot=mode==="parts"?(demo?"合成示例":"位置示意")+"，编号仅指部位，不表示施工顺序"
+    :demo?"合成示例，仅供演示":mode==="risks"?"部位索引，各项施工时段以核定计划为准":"效果示意，非施工依据";
+  write(title+"　｜　"+foot,W/2,H-32,30,"#27414d",W-32);
+  if(gray){
+    const data=ctx.getImageData(0,0,W,H),p=data.data;
+    for(let i=0;i<p.length;i+=4)p[i]=p[i+1]=p[i+2]=Math.round(.299*p[i]+.587*p[i+1]+.114*p[i+2]);
+    ctx.putImageData(data,0,0);
+  }
+  if(!phases)inspectPoint();
+  refreshReview();
+}
+images.forEach((_,i)=>{
+  const label=document.createElement("label"), input=document.createElement("input");
+  label.className="file";label.textContent=phases?(i+1)+" "+labels[i]:"选择底图";
+  input.type="file";input.accept="image/png,image/jpeg";label.append(input);$("#tools").append(label);
+  input.onchange=async()=>{
+    const file=input.files[0];if(!file)return;
+    input.disabled=true;images[i]=null;if(!phases){points.fill(null);active=0}paint();
+    const url=URL.createObjectURL(file);
+    try{
+      if(!["image/jpeg","image/png"].includes(file.type))throw new Error();
+      const img=new Image();img.src=url;await img.decode();images[i]=img;paint();
+    }catch{ $("#status").textContent="无法读取底图，请选择有效 PNG 或 JPEG。"; }
+    finally{URL.revokeObjectURL(url);input.value="";input.disabled=false}
+  };
+});
+if(!phases){
+  $("#review").hidden=$("#record").hidden=false;
+  labels.forEach((t,i)=>{
+    const b=document.createElement("button");
+    b.onclick=()=>{active=i;inspectPoint();refreshReview()};buttons.push(b);$("#tools").append(b);
+  });
+  canvas.style.cursor="crosshair";
+  canvas.onclick=e=>{
+    if(!bounds)return;
+    const r=canvas.getBoundingClientRect();
+    const x=(e.clientX-r.left-canvas.clientLeft)*W/(r.width-2*canvas.clientLeft);
+    const y=(e.clientY-r.top-canvas.clientTop)*H/(r.height-2*canvas.clientTop);
+    const [l,t,w,h]=bounds;if(x<l||x>=l+w||y<t||y>=t+h)return;
+    if(points.some((p,i)=>p&&i!==active&&Math.hypot(p.x-x,p.y-y)<2*radius+9)){
+      $("#status").textContent="标记与其他部位重叠。请分开定位，无法分辨时另用局部图。";return;
+    }
+    points[active]={x,y,observation:"",confirmed:false};paint();
+  };
+  $("#observation").oninput=e=>{
+    const pt=points[active];if(!pt)return;
+    pt.observation=e.target.value;pt.confirmed=false;
+    $("#confirm").disabled=!pt.observation.trim();refreshReview();
+  };
+  $("#confirm").onclick=()=>{
+    const pt=points[active];if(!pt?.observation.trim())return;
+    pt.confirmed=true;
+    const next=points.findIndex(p=>!p?.confirmed);if(next>=0)active=next;
+    inspectPoint();refreshReview();
+  };
+  $("#record").onclick=()=>{
+    const img=images[0];
+    const record={title,mode,demo,width:img.width,height:img.height,origin:"原图左上角 (0, 0)，向右、向下为正，单位为像素",
+      items:points.map((pt,i)=>({id:i+1,label:labels[i],...config.cues[i],pixel:pixel(pt),observation:pt.observation.trim()}))};
+    download(new Blob([JSON.stringify(record,null,2)],{type:"application/json"}),"points.local.json");
+  };
+}
+function download(blob,name){
+  const a=document.createElement("a");a.href=URL.createObjectURL(blob);a.download=name;a.click();
+  setTimeout(()=>URL.revokeObjectURL(a.href),5000);
+}
+$("#save").onclick=()=>canvas.toBlob(blob=>download(blob,title+".png"));
+paint();
+</script>
+</html>
