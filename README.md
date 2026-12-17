@@ -351,6 +351,14 @@ gh skill install Nanford/Nanford-skills skills/hefeishizu-bid --agent claude-cod
 
 正式版由独立仓库的发版标签 `hefeishizu-bid-v<版本号>` 原样同步到 `skills/hefeishizu-bid/`，同时更新本页的版本号。ZIP 和手动安装的副本检查 `main` 分支的 `metadata.version`，只有版本号升高才提示更新。每次发布都要提高正式版本号，获授权后再推送。
 
+### bid-cad-visuals
+
+**图筑 · 施工组织设计配图 v0.7**。结合施组正文、招标文件、清单和图纸，按章节选配效果图、结构示意图、分阶段场布图、场布局部及工艺图。生图由当前 Agent 调用内置图片工具完成。
+
+场布图按项目保存无字原图、标注说明和引线落点。同一机位可直接复用，新增视角须对照场界、便道、材料堆放点和作业面。图纸依据不足的部位保留待核。
+
+[Skill 入口](skills/bid-cad-visuals/SKILL.md) · [安装后使用与示例](skills/bid-cad-visuals/README.md) · [分专业配图与核对](skills/bid-cad-visuals/references/field-guide.md)
+
 ### 电商工作流安装
 
 将仓库中的三个电商 Skill 安装到 Codex 与 Claude Code：
