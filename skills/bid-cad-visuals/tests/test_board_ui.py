@@ -1,6 +1,7 @@
 """离线排版页的交互回归。仅在本机有 Playwright 和浏览器时运行。"""
 from importlib.util import find_spec
 import json
+import os
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
@@ -19,7 +20,7 @@ class BoardUI(unittest.TestCase):
         engine = sync_playwright().start()
         cls.addClassCleanup(engine.stop)
         try:
-            cls.browser = engine.chromium.launch(channel="msedge" if sys.platform == "win32" else None)
+            cls.browser = engine.chromium.launch(channel=os.getenv("BID_CAD_BROWSER") or ("msedge" if sys.platform == "win32" else None))
         except Error as exc:
             if "doesn't exist" in str(exc) or "not found" in str(exc):
                 raise unittest.SkipTest("未安装测试用浏览器") from exc
@@ -107,3 +108,114 @@ class BoardUI(unittest.TestCase):
         fields.nth(1).set_input_files(fixture)
         expect(page.locator("#save")).to_be_enabled()
         expect(page.locator("#record")).to_be_hidden()
+
+    def test_focus_same_source_and_independent_detail(self):
+        from playwright.sync_api import expect
+        page, fixture = self.open_board("parts")
+        page.locator("#focus").check()
+        upload,canvas=page.locator("input[type=file]"),page.locator("#board")
+        upload.set_input_files(fixture)
+        expect(upload).to_be_enabled()
+        save,detail=page.locator("#save"),page.locator("#saveDetail")
+        note,confirm=page.locator("#observation"),page.locator("#confirm")
+
+        def locate(u,v):
+            x,y,w,h,W,H=page.evaluate("()=>[...bounds,W,H]")
+            box=canvas.bounding_box()
+            canvas.click(position={"x":1+(box["width"]-2)*(x+w*u)/W,
+                                   "y":1+(box["height"]-2)*(y+h*v)/H})
+
+        locate(.03,.08)
+        note.fill("左上靠边")
+        confirm.click()
+        locate(.88,.92)
+        note.fill("右下靠边")
+        confirm.click()
+        expect(save).to_be_enabled()
+        page.locator("#zoom").fill("3")
+        expect(save).to_be_disabled()
+        expect(detail).to_be_disabled()
+        confirm.click()
+        expect(detail).to_be_enabled()
+        for button in (detail,save):
+            with page.expect_download() as event:
+                button.click()
+            self.assertTrue(event.value.path().read_bytes().startswith(b"\x89PNG"))
+        with page.expect_download() as event:
+            page.locator("#record").click()
+        data=json.loads(event.value.path().read_text(encoding="utf-8"))
+        self.assertEqual(data["layout"],"focus")
+        for pt in data["items"]:
+            for key in ("crop","detailCrop"):
+                x,y,w,h=pt[key]
+                self.assertTrue(0<=x<=pt["pixel"]["x"]<x+w<=data["width"])
+                self.assertTrue(0<=y<=pt["pixel"]["y"]<y+h<=data["height"])
+            self.assertAlmostEqual(pt["detailCrop"][2]/pt["detailCrop"][3],4/3,delta=.02)
+        page.locator("#focus").uncheck()
+        expect(save).to_be_disabled()
+        expect(detail).to_be_hidden()
+        self.assertEqual(page.evaluate("()=>points.map(pixel)"), [r["pixel"] for r in data["items"]])
+        page.locator("#focus").check()
+        upload.set_input_files(fixture)
+        expect(upload).to_be_enabled()
+        expect(page.locator("#status")).to_contain_text("2 个部位未核对")
+
+    def test_view_export_needs_verified_files(self):
+        from hashlib import sha256
+        from playwright.sync_api import expect
+        from prepare_board import board_html
+        page, first = self.open_board("parts")
+        second = first.parent / "second.png"
+        page.screenshot(path=second)
+        config = dict(title="视角复核", mode="views", labels=["入口侧", "屋面"],
+                      gray=False, demo=False, hashes=[sha256(p.read_bytes()).hexdigest() for p in (first, second)])
+        files = page.locator("input[type=file]")
+        save = page.locator("#save")
+        for pending in (True, False):
+            path = first.parent / f"review-{pending}.html"
+            path.write_text(board_html(dict(config, pending=pending)), encoding="utf-8")
+            page.goto(path.as_uri())
+            for i, img in enumerate((first, second)):
+                files.nth(i).set_input_files(img)
+                expect(files.nth(i)).to_be_enabled()
+            if pending:
+                expect(save).to_be_disabled()
+            else:
+                expect(save).to_be_enabled()
+        for i, img in enumerate((first, second)):
+            files.nth(i).set_input_files(second if i == 0 else first)
+            expect(page.locator("#status")).to_contain_text("不一致")
+            expect(save).to_be_disabled()
+            files.nth(i).set_input_files(img)
+            expect(save).to_be_enabled()
+
+    def test_multi_view_requires_distinct_sources_and_exports(self):
+        from playwright.sync_api import expect
+        from plan_views import prepare as prepare_views
+        page, fixture = self.open_board("parts")
+        spec = json.loads((ROOT/"examples"/"views.json").read_text(encoding="utf-8"))
+        spec["items"] = spec["items"][:4]
+        place = fixture.parent/"comparison"
+        prepare_views(spec, place, demo=True)
+        page.goto((place/"views-01.local.html").as_uri())
+        expect(page.locator("#hint")).to_contain_text("不同机位")
+        fields = page.locator("input[type=file]")
+        expect(fields).to_have_count(3)
+        save = page.locator("#save")
+        for i in (0, 1):
+            fields.nth(i).set_input_files(fixture)
+            expect(fields.nth(i)).to_be_enabled()
+        expect(page.locator("#status")).to_contain_text("重复")
+        expect(save).to_be_disabled()
+        for i in (1, 2):
+            image = place/f"view-{i}.png"
+            page.screenshot(path=image)
+            fields.nth(i).set_input_files(image)
+            expect(fields.nth(i)).to_be_enabled()
+        expect(save).to_be_enabled()
+        with page.expect_download() as download:
+            save.click()
+        self.assertTrue(download.value.path().read_bytes().startswith(b"\x89PNG"))
+        page.goto((place/"focus-01.local.html").as_uri())
+        expect(page.locator("#focus")).to_be_checked()
+        expect(page.locator("input[type=file]")).to_have_count(1)

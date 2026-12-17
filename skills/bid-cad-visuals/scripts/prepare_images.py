@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import sys
 
+from architecture import architecture_review, wording
 from bid_visuals import ROOT, build_model
 from cpu_png import Plate
 from dxf_outline import inspect, UNIT_M
@@ -38,7 +39,7 @@ def brief(model, monochrome=False, aspect="3:2"):
         common += "这是合成样例，不是真实工程。在左上角仅加一个小字DEMO。"
     result = []
     for number, (key, label, camera) in enumerate(VIEWS):
-        continuity = "" if number == 0 else "把已通过核图的首图当作同一对象参照，重新出图而不是改建筑。"
+        continuity = "" if number == 0 else "第一张参考为已核首图，轮廓图辅助校核。只移动相机，严格保持首图的体量、材质、光向与背景。"
         result.append({"key": key, "label": label, "prompt": common + camera + continuity})
     return result
 
@@ -60,9 +61,7 @@ def prepare(model, out, monochrome=False, aspect="3:2"):
     tasks = []
     for spec in brief(model, monochrome, aspect):
         # 后续视角始终参照鸟瞰首图，防止逐张继承上一视角的误差。
-        refs = ("outline-reference.png",)
-        if tasks:
-            refs += (tasks[0].filename,)
+        refs = (tasks[0].filename, "outline-reference.png") if tasks else ("outline-reference.png",)
         key = spec["key"]
         tasks.append(ImageTask(f"{key}.png", f"{key} · {spec['label']}", spec["prompt"], refs))
     outline_png(model["footprint_local_m"], out / "outline-reference.png", monochrome)
@@ -98,21 +97,20 @@ def scene(args):
     visual = [args.subject, *args.show, *args.exclude]
     if any(any(c in s for c in "\r\n\\") or "://" in s for s in visual):
         raise ValueError("画面描述使用单行文字，文件路径和链接请放到 --source")
-    palette = "全图只用黑白灰，以明暗、材质和轮廓区分部位。" if args.monochrome else "采用自然光和低饱和度配色。"
-    prompt = (f"施工组织设计工序示意图，横版{args.aspect}。主题为{args.subject}。"
-              f"画面呈现{'、'.join(args.show)}。{route.scene}{palette}"
-              "按技术插图表现，不模拟现场取证照片。不得添加未经核实的设施、工人、机械或场地条件。"
-              "无文字、尺寸、标识、水印、可识别人脸和图签。")
+    detail = args.view == "detail"
+    prompt = wording(args.view, args.subject, args.show, args.monochrome, args.aspect, work=not detail)
+    prompt += route.scene + "不增加未经确认的周边工程、设施或工序。"
     if args.exclude:
         prompt += f"画面不出现{'、'.join(args.exclude)}。"
     facts = {"kind": "unreviewed-scene", "profile": args.profile, "subject": args.subject,
              "show": args.show, "exclude": args.exclude, "sources": args.source,
-             "aspect": args.aspect, "monochrome": args.monochrome}
+             "aspect": args.aspect, "monochrome": args.monochrome, "view": args.view}
     args.out.mkdir(parents=True, exist_ok=False)
     (args.out/"scene.local.json").write_text(json.dumps(facts, ensure_ascii=False, indent=2)+"\n", encoding="utf-8")
-    tasks = [ImageTask("01-scene.png", "01 工序示意", prompt)]
-    (args.out/"image-prompts.md").write_text(prompt_sheet("施工场景生图", tasks), encoding="utf-8")
-    checks = [route.check, "逐项核对标段、图号、版次、补遗与施工阶段。",
+    kind = "原位节点" if detail else "工序示意"
+    tasks = [ImageTask("01-detail.png" if detail else "01-scene.png", "01 " + kind, prompt)]
+    (args.out/"image-prompts.md").write_text(prompt_sheet(kind+"生图", tasks), encoding="utf-8")
+    checks = [route.check, *architecture_review(args.view), "逐项核对标段、图号、版次、补遗与施工阶段。",
               *(f"可见且位置关系正确：{s}" for s in args.show),
               *(f"未出现：{s}" for s in args.exclude),
               "已核实平台与输入授权，提示词及参考素材无项目身份信息。",
@@ -120,9 +118,9 @@ def scene(args):
     if args.monochrome:
         checks.append("复核成图确为灰度，并核查条款是否允许灰阶。")
     (args.out/"review.md").write_text(
-        f"# 施工场景核对单\n\n{review_status(tasks)}\n\n"
+        f"# {kind}核对单\n\n{review_status(tasks)}\n\n"
         + "".join(f"- [ ] {s}\n" for s in checks)
-        + "\n图注参考：施工工序示意，非现场实拍，非施工依据。\n", encoding="utf-8")
+        + f"\n图注参考为{kind}，非现场实拍，非施工依据。\n", encoding="utf-8")
     announce(args.out, tasks)
 
 
@@ -143,6 +141,8 @@ def main(argv=None):
     build.add_argument("--out", type=Path, required=True)
     view = sub.add_parser("scene", help="依据已核实的施工部位与工序准备单幅示意图提示词")
     view.add_argument("--profile", required=True, choices=tuple(ROUTES))
+    view.add_argument("--view", choices=("context", "detail"), default="context",
+                      help="工序保留作业部位，detail 单独表现原位节点")
     view.add_argument("--subject", required=True, help="无项目名的作业部位和阶段")
     view.add_argument("--show", action="append", required=True, help="已核准的可见要素及相互关系，可重复")
     view.add_argument("--exclude", action="append", default=[], help="不得入画的内容，可重复")

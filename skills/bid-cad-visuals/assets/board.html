@@ -15,11 +15,18 @@ button:disabled{opacity:.43;cursor:default}button[aria-pressed=true],#save{color
 #review:not([hidden]){display:flex;align-items:center;gap:16px;flex-wrap:wrap;margin-top:12px;padding:12px;background:#fff;border:1px solid #cbd9dc}
 #loupe{width:min(100%,320px);background:#edf2f3}#review div{flex:1 1 320px;overflow-wrap:anywhere}
 #detail{font-size:14px;color:#365766;margin:.2em 0 .6em}#observation{width:100%;padding:8px;font:inherit;border:1px solid #93a9b0}
-#confirm{margin-top:8px;padding:5px 12px}#record{margin-top:12px}
+#confirm{margin-top:8px;padding:5px 12px}#record,#saveDetail{margin-top:12px}
+#zoomTools:not([hidden]){display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin:.45em 0}
+#sourceSize{color:#405c67;font-size:13px}#zoom{accent-color:#135e60}
 </style>
 <main>
 <header><div><small>图筑　/　本地排版</small><h1></h1></div><button id="save" disabled>导出 PNG</button></header>
 <p id="hint"></p><div id="tools"></div>
+<div id="zoomTools" hidden>
+  <label><input id="focus" type="checkbox">主图配特写</label>
+  <label>当前局部倍率 <input id="zoom" type="range" min="1.5" max="6" step=".25" value="2.5"></label>
+  <output id="sourceSize"></output>
+</div>
 <section id="review" hidden>
   <canvas id="loupe" width="320" height="168" aria-label="原图落点放大，十字线中心为引线端点"></canvas>
   <div><strong id="subject"></strong><p id="detail"></p>
@@ -29,25 +36,42 @@ button:disabled{opacity:.43;cursor:default}button[aria-pressed=true],#save{color
 </section>
 <p id="status" role="status"></p><canvas id="board"></canvas>
 <button id="record" hidden disabled>保存本地落点记录</button>
+<button id="saveDetail" hidden disabled>导出当前局部 PNG</button>
 </main>
 <script>
 "use strict";
 const config=/*BOARD_CONFIG*/;
-const {mode,labels,gray,demo,title}=config, phases=mode==="phases";
+const {mode,labels,gray,demo,title}=config, views=mode==="views", phases=mode==="phases"||views;
 const $=s=>document.querySelector(s), canvas=$("#board"), ctx=canvas.getContext("2d");
 const cols=labels.length===2||labels.length===4?2:3;
 const images=Array(phases?labels.length:1).fill(null), points=labels.map(()=>null), buttons=[];
 const colors=["#ba580f","#1766ac","#b73b43","#16866f","#8450ab","#826b2e"];
+const focusAllowed=mode==="parts"&&labels.length<=3;
+const zooms=labels.map(()=>2.5);
+let focus=focusAllowed&&!!config.focus;
+const fontFamily=config.font==="宋体"?'"SimSun","Songti SC",serif':'"Microsoft YaHei",sans-serif';
 let active=0;
 $("h1").textContent=title+(demo?" · 合成示例":"");
-$("#hint").textContent=(phases?"按阶段分别载入已核准的同机位底图。":"对照核对单选择编号，点击目标，再核对原图局部。移点须重核，更换底图清空全部记录。")
+$("#hint").textContent=(views?"按图名载入同一单体的不同机位。核对屋脊、开口、材料与方向。":phases?"按阶段分别载入已核准的同机位底图。":"对照核对单选择编号，点击目标，再核对原图局部。移点须重核，更换底图清空全部记录。")
   +" 仅在本机处理，刷新后清空。"+(gray?"导出使用灰度。":"");
-canvas.width=phases?cols*960:2400;
+const compareSite=mode==="site"&&config.site.references.length>0;
+if(compareSite){
+  const controls=document.createElement("div");
+  controls.innerHTML='<p id="siteRefs">对照已核原图　</p><select id="siteCheck" aria-label="场布对照结果"><option value="">待对照</option><option value="match">已核实一致或有依据的阶段变化</option><option value="reject">细节有差异，退回</option></select> <input id="siteNote" aria-label="场布对照说明" size="46" style="max-width:96%;padding:7px" placeholder="记录固定参照、材料与通道的关系和变化依据">';
+  $("#hint").after(controls);
+  for(const path of config.site.references){
+    const link=document.createElement("a");link.href=path;link.textContent=path;link.target="_blank";link.rel="noopener";
+    $("#siteRefs").append(link,"　");
+  }
+  $("#siteCheck").onchange=$("#siteNote").oninput=refreshReview;
+}
 const topCount=labels.length<=3?labels.length:Math.ceil(labels.length/2);
-canvas.height=phases?Math.ceil(labels.length/cols)*620+64:1350+(topCount===labels.length?104:208)+64;
-const W=canvas.width,H=canvas.height;
+const W=phases?cols*960:2400;
+const regularHeight=phases?Math.ceil(labels.length/cols)*620+64:1350+(topCount===labels.length?104:208)+64;
+let H=regularHeight;
+canvas.width=W;canvas.height=H;
 function write(t,x,y,size,color,width){
-  ctx.fillStyle=color;ctx.font='600 '+size+'px "Microsoft YaHei",sans-serif';
+  ctx.fillStyle=color;ctx.font='600 '+size+'px '+fontFamily;
   ctx.textAlign="center";ctx.textBaseline="middle";ctx.fillText(t,x,y,width);
 }
 // 等比完整显示底图。标注点必须落在原图可见范围，留白不接收落点。
@@ -61,6 +85,12 @@ function photo(img,x,y,w,h){
 const radius=14;
 function pin(i,x,y,w){
   const color=gray?"#222":colors[i],pt=points[i];
+  if(mode==="site"&&pt){
+    // 首次导出也使用实见像素的中心。重开记录后引线保持完全相同的亚像素位置。
+    const p=pixel(pt),[l,t,bw,bh]=bounds;
+    pt.x=l+(p.x+.5)*bw/images[0].width;
+    pt.y=t+(p.y+.5)*bh/images[0].height;
+  }
   if(pt){
     // 引线止于空心圈，中心露出原图。编号留在文字栏，避免遮住细小构件。
     const k=radius/Math.hypot(pt.x-x,pt.y-y);
@@ -69,6 +99,14 @@ function pin(i,x,y,w){
       ctx.lineTo(pt.x+(x-pt.x)*k,pt.y+(y-pt.y)*k);ctx.stroke();
       ctx.beginPath();ctx.arc(pt.x,pt.y,radius,0,2*Math.PI);ctx.stroke();
     }
+  }
+  if(mode==="site"){
+    // 每条引线对应同一个编号、名称和位置说明，避免单独的图例错配。
+    ctx.fillStyle=gray?"#222":"#153448";ctx.fillRect(x-w/2,y-47,w,94);
+    ctx.fillStyle=color;ctx.fillRect(x-w/2,y-47,14,94);
+    write(config.cues[i].id+"  "+labels[i],x,y-18,38,"white",w-42);
+    write(config.cues[i].note,x,y+22,29,gray?"white":"#daeeef",w-40);
+    return;
   }
   ctx.fillStyle=gray?"#191919":"#192f40";ctx.fillRect(x-w/2,y-39,w,78);
   ctx.fillStyle=color;ctx.fillRect(x-w/2,y-39,14,78);
@@ -80,9 +118,104 @@ function pixel(pt){
   const [l,t,w,h]=bounds,img=images[0];
   return {x:Math.floor((pt.x-l)*img.width/w),y:Math.floor((pt.y-t)*img.height/h)};
 }
+// 放大与单独导出都只读原图。同一个圆心靠近图边时，移动裁框，保持落点在框内。
+const side=642,margin=24,gap=20,hero=W-side-gap-2*margin,header=112,footer=78;
+function bodyHeight(){
+  const a=images[0];
+  return Math.max(990,Math.min(1640,Math.round(hero*(a?a.height/a.width:9/16))));
+}
+function cardHeight(){
+  return Math.floor((bodyHeight()-(labels.length-1)*gap)/labels.length);
+}
+function crop(i,standalone=false){
+  const img=images[0],p=pixel(points[i]);
+  const ratio=standalone?4/3:side/(cardHeight()-102);
+  const sourceWidth=side*img.width/bounds[2]/zooms[i];
+  // 单独导出保留上下文。调整倍率时选点仍固定在原图坐标。
+  const width=Math.min(img.width,img.height*ratio,standalone?sourceWidth*1.35:sourceWidth);
+  const w=Math.max(1,Math.round(width)),h=Math.max(1,Math.round(width/ratio));
+  return [Math.min(img.width-w,Math.max(0,Math.round(p.x-w/2))),
+          Math.min(img.height-h,Math.max(0,Math.round(p.y-h/2))),w,h];
+}
+function textAt(c,s,x,y,size,width,bold=true,color="#173448"){
+  c.fillStyle=color;c.font=(bold?"600 ":"400 ")+size+'px '+fontFamily;
+  c.textAlign="left";c.textBaseline="middle";c.fillText(s,x,y,width);
+}
+function badge(i,x,y,r){
+  ctx.fillStyle="#153c50";ctx.strokeStyle="white";ctx.lineWidth=4;
+  ctx.beginPath();ctx.arc(x,y,r,0,Math.PI*2);ctx.fill();ctx.stroke();
+  write(String(i+1),x,y+1,r*1.22,"white",r*1.6);
+}
+function locator(i){
+  const pt=points[i], [l,t,w,h]=bounds;
+  const options=[[50,-52],[-50,-52],[50,52],[-50,52],[74,0],[-74,0],[0,74],[0,-74]];
+  const [dx,dy]=options.find(([dx,dy])=>{
+    const x=pt.x+dx,y=pt.y+dy;
+    return x>=l+27&&x<=l+w-27&&y>=t+27&&y<=t+h-27&&
+      points.every((q,j)=>!q||j===i||Math.hypot(x-q.x,y-q.y)>49)&&
+      !placed.some(q=>Math.hypot(x-q[0],y-q[1])<54);
+  })||[pt.x>l+w/2?-50:50,pt.y>t+h/2?-52:52];
+  placed.push([pt.x+dx,pt.y+dy]);
+  ctx.save();ctx.translate(pt.x,pt.y);
+  const k=radius/Math.hypot(dx,dy);
+  for(const [width,color] of [[10,"white"],[5,"#17384c"]]){
+    ctx.strokeStyle=color;ctx.lineWidth=width;ctx.beginPath();
+    ctx.moveTo(dx*k,dy*k);ctx.lineTo(dx,dy);ctx.stroke();
+    ctx.beginPath();ctx.arc(0,0,radius,0,2*Math.PI);ctx.stroke();
+  }
+  ctx.restore();badge(i,pt.x+dx,pt.y+dy,24);
+}
+const placed=[];
+function footerText(){
+  const note=config.assumptions;
+  return (demo?"合成示例，仅供演示":"效果示意，非施工依据")+(note?"　｜　"+note:"");
+}
+function focusBoard(){
+  const x=W-side-margin,h=cardHeight(),y=header;
+  ctx.fillStyle="#153c50";ctx.fillRect(margin,25,10,60);
+  textAt(ctx,config.caption,margin+33,54,49,hero-48);
+  textAt(ctx,"局部放大",x,59,40,side);
+  bounds=photo(images[0],margin,y,hero,bodyHeight());
+  placed.length=0;
+  labels.forEach((name,i)=>{
+    const top=y+(gap+h)*i,dh=h-102;
+    ctx.fillStyle="#edf2f4";ctx.fillRect(x,top,side,h);
+    if(points[i]){
+      ctx.drawImage(images[0],...crop(i),x,top,side,dh);
+      locator(i);
+    }else write("选择主图中的对应部位",x+side/2,top+dh/2,32,"#597888",side-40);
+    const line=config.notes[i],mid=top+dh+51;
+    badge(i,x+43,mid,24);
+    textAt(ctx,name,x+85,line?mid-19:mid,35,side-97);
+    if(line)textAt(ctx,line,x+85,mid+22,28,side-97,false,"#345769");
+  });
+  textAt(ctx,footerText(),margin,H-footer/2,31,W-2*margin,false,"#345769");
+}
+function grayImage(c){
+  const data=c.getImageData(0,0,c.canvas.width,c.canvas.height),p=data.data;
+  for(let i=0;i<p.length;i+=4)p[i]=p[i+1]=p[i+2]=Math.round(.299*p[i]+.587*p[i+1]+.114*p[i+2]);
+  c.putImageData(data,0,0);
+}
+function exportDetail(){
+  if(!focus||!points[active]?.confirmed)return;
+  const idx=active,cut=crop(idx,true),detail=document.createElement("canvas");
+  detail.width=1100;
+  const dh=Math.round(detail.width*cut[3]/cut[2]);
+  detail.height=dh+209;
+  const c=detail.getContext("2d");
+  c.fillStyle="white";c.fillRect(0,0,detail.width,detail.height);
+  c.imageSmoothingQuality="high";
+  c.drawImage(images[0],...cut,0,0,detail.width,dh);
+  textAt(c,labels[idx],24,dh+46,44,1052);
+  textAt(c,config.notes[idx]||config.caption,24,dh+104,32,1052,false);
+  textAt(c,footerText(),24,dh+167,25,1052,false,"#405866");
+  if(gray)grayImage(c);
+  detail.toBlob(blob=>download(blob,"局部-"+(idx+1)+".png"));
+}
 function inspectPoint(){
   const cue=config.cues[active],pt=points[active],note=$("#observation");
   $("#subject").textContent=(active+1)+" "+labels[active]+"　｜　"+cue.zone;
+  if(mode==="site")$("#subject").textContent=cue.id+" "+labels[active]+"　｜　"+cue.zone;
   $("#detail").textContent=cue.show+"。引线目标　"+(cue.target||"请从原图中辨认具体构件");
   note.disabled=!pt;note.value=pt?.observation||"";
   $("#confirm").disabled=!note.value.trim()||pt?.confirmed;
@@ -106,13 +239,37 @@ function refreshReview(){
     b.setAttribute("aria-pressed",String(active===i));
     b.textContent=(i+1)+" "+labels[i]+(points[i]?.confirmed?" ✓":points[i]?" · 待核":"");
   });
+  if(mode==="site")buttons.forEach((b,i)=>{b.textContent=b.textContent.replace(/^\d+/,config.cues[i].id)});
+  // 完成落点核验仍须对照首图，改变对照结论时立即停用导出。
+  if(compareSite&&images[0]&&($("#siteCheck").value!=="match"||!$("#siteNote").value.trim())){
+    $("#record").disabled=$("#save").disabled=true;
+    $("#status").textContent=$("#siteCheck").value==="reject"?"场布细节有差异，退回核图。":"请逐项对照已核原图，并记录结果。";
+    return;
+  }
   const missing=images.filter(x=>!x).length, pending=phases?0:points.filter(p=>!p?.confirmed).length;
-  $("#save").disabled=$("#record").disabled=missing>0||pending>0;
-  $("#status").textContent=missing?"尚缺 "+missing+" 张底图。":pending?"尚有 "+pending+" 个部位未核对。":"请复核成图、编号、引线和配色后导出。";
+  $("#save").disabled=$("#record").disabled=missing>0||pending>0||!!config.pending;
+  if(focusAllowed){
+    const point=points[active];
+    $("#focus").checked=focus;
+    $("#zoom").disabled=!focus||!point;
+    $("#zoom").value=zooms[active];
+    $("#saveDetail").hidden=!focus;
+    $("#saveDetail").disabled=!focus||!point?.confirmed;
+    const a=focus&&point?crop(active):null;
+    $("#sourceSize").textContent=a?zooms[active]+" 倍 · 原图裁区 "+a[2]+" × "+a[3]+" 像素 · 单图按4:3保留周边"+
+        (a[2]<320||a[3]<125?"，注意缩印清晰度，可降低倍率或另出近景":""):"";
+  }
+  $("#status").textContent=config.pending?"外观对照仅供预览。先记录各面实际门窗，再用 --observations 核对并生成可导出的页面。":
+    missing?"尚缺 "+missing+" 张底图。":pending?"尚有 "+pending+" 个部位未核对。":"请复核成图、编号、引线和配色后导出。";
 }
 function paint(){
+  const nextHeight=focus?header+bodyHeight()+footer:regularHeight;
+  if(H!==nextHeight){H=nextHeight;canvas.height=H}
+  ctx.imageSmoothingQuality="high";
   ctx.fillStyle="white";ctx.fillRect(0,0,W,H);
-  if(phases){
+  if(focus){
+    focusBoard();
+  }else if(phases){
     images.forEach((img,i)=>{
       const x=(i%cols)*960,y=Math.floor(i/cols)*620;
       photo(img,x+5,y+5,950,534);
@@ -124,38 +281,107 @@ function paint(){
     for(const [start,n,y] of [[0,top,52],[top,labels.length-top,H-116]]){
       const ids=Array.from({length:n},(_,i)=>i+start);
       // 同侧按锚点横坐标排布，尽量减少引线交叉，编号仍与核对单一致。
+      if(mode==="site"&&points.every(Boolean)){
+        // 按本幅图的高低分栏，跨机位保留原编号，不能把下方引线穿过上方目标。
+        const rows=points.map((p,j)=>j).sort((a,b)=>points[a].y-points[b].y);
+        ids.splice(0,n,...rows.slice(start,start+n));
+      }
       ids.sort((a,b)=>(points[a]?.x??W)-(points[b]?.x??W));
       ids.forEach((id,i)=>pin(id,(i+.5)*W/n,y,Math.min(W/n-26,890)));
     }
   }
-  ctx.fillStyle="#eef3f5";ctx.fillRect(0,H-64,W,64);
-  const foot=mode==="parts"?(demo?"合成示例":"位置示意")+"，编号仅指部位，不表示施工顺序"
-    :demo?"合成示例，仅供演示":mode==="risks"?"部位索引，各项施工时段以核定计划为准":"效果示意，非施工依据";
-  write(title+"　｜　"+foot,W/2,H-32,30,"#27414d",W-32);
-  if(gray){
-    const data=ctx.getImageData(0,0,W,H),p=data.data;
-    for(let i=0;i<p.length;i+=4)p[i]=p[i+1]=p[i+2]=Math.round(.299*p[i]+.587*p[i+1]+.114*p[i+2]);
-    ctx.putImageData(data,0,0);
+  if(!focus){
+    ctx.fillStyle="#eef3f5";ctx.fillRect(0,H-64,W,64);
+    const foot=views?footerText():mode==="parts"?(config.assumptions?footerText():(demo?"合成示例":"位置示意")+"，编号仅指部位，不表示施工顺序")
+      :demo?"合成示例，仅供演示":mode==="risks"?"部位索引，各项施工时段以核定计划为准":"效果示意，非施工依据";
+    write((config.caption||title)+"　｜　"+foot,W/2,H-32,30,"#27414d",W-32);
   }
+  if(gray)grayImage(ctx);
   if(!phases)inspectPoint();
   refreshReview();
+}
+// 只在多机位对照时拦截实际相同的画面。不能据此认定不同图片的几何一致。
+function previewKey(img){
+  const pc=document.createElement("canvas");
+  pc.width=128;pc.height=72;
+  const c=pc.getContext("2d");c.imageSmoothingQuality="high";
+  c.drawImage(img,0,0,pc.width,pc.height);
+  return pc.toDataURL();
 }
 images.forEach((_,i)=>{
   const label=document.createElement("label"), input=document.createElement("input");
   label.className="file";label.textContent=phases?(i+1)+" "+labels[i]:"选择底图";
+  if(config.filenames)label.title=config.filenames[i];
   input.type="file";input.accept="image/png,image/jpeg";label.append(input);$("#tools").append(label);
   input.onchange=async()=>{
     const file=input.files[0];if(!file)return;
-    input.disabled=true;images[i]=null;if(!phases){points.fill(null);active=0}paint();
+    input.disabled=true;images[i]=null;if(!phases){points.fill(null);zooms.fill(2.5);active=0}paint();
+    if(compareSite){
+      $("#siteCheck").value=config.comparison?.result||"";
+      $("#siteNote").value=config.comparison?.note||"";
+    }
     const url=URL.createObjectURL(file);
     try{
+      if(mode==="site"){
+        // 先验实际文件，再恢复这幅图的落点。不同阶段或机位不能借用旧坐标。
+        if(!globalThis.crypto?.subtle){
+          $("#status").textContent="浏览器无法核对底图指纹，请用支持本地文件校验的浏览器打开。";return;
+        }
+        const bytes=await crypto.subtle.digest("SHA-256",await file.arrayBuffer());
+        const hash=Array.from(new Uint8Array(bytes),b=>b.toString(16).padStart(2,"0")).join("");
+        if(hash!==config.site.sha256){
+          $("#status").textContent="场布底图与本机位不一致，已清空落点。请载入核对单指定的原图。";return;
+        }
+      }
       if(!["image/jpeg","image/png"].includes(file.type))throw new Error();
-      const img=new Image();img.src=url;await img.decode();images[i]=img;paint();
+      if(views && config.hashes?.[i]){
+        if(!globalThis.crypto?.subtle){
+          $("#status").textContent="当前浏览器无法核验图片指纹，请用支持本地文件校验的浏览器打开。";return;
+        }
+        const digest=await crypto.subtle.digest("SHA-256",await file.arrayBuffer());
+        const hex=Array.from(new Uint8Array(digest),b=>b.toString(16).padStart(2,"0")).join("");
+        if(hex!==config.hashes[i]){
+          $("#status").textContent=(i?"该机位图片与核对记录":"图片与核准首图")+"不一致，请载入已核原图或重新核对。";return;
+        }
+      }
+      const img=new Image();img.src=url;await img.decode();
+      if(views){
+        img.previewKey=previewKey(img);
+        if(images.some(other=>other?.previewKey===img.previewKey)){
+          $("#status").textContent="与已载入画面重复，请选择另一个已核机位。";return;
+        }
+      }
+      images[i]=img;paint();
+      if(mode==="site"&&config.marks){
+        const [l,t,w,h]=bounds;
+        config.marks.forEach(({pixel:p,observation},j)=>{
+          points[j]={x:l+(p.x+.5)*w/img.width,y:t+(p.y+.5)*h/img.height,observation,confirmed:true};
+        });
+        paint();
+      }
     }catch{ $("#status").textContent="无法读取底图，请选择有效 PNG 或 JPEG。"; }
     finally{URL.revokeObjectURL(url);input.value="";input.disabled=false}
   };
 });
 if(!phases){
+  if(focusAllowed){
+    $("#zoomTools").hidden=false;
+    $("#focus").onchange=e=>{
+      const uv=points.map(pt=>pt?[(pt.x-bounds[0])/bounds[2],(pt.y-bounds[1])/bounds[3]]:null);
+      focus=e.target.checked;
+      const old=points.slice();points.fill(null);paint();
+      uv.forEach((q,i)=>{
+        if(q)points[i]={...old[i],x:bounds[0]+q[0]*bounds[2],y:bounds[1]+q[1]*bounds[3],confirmed:false};
+      });
+      paint();
+    };
+    $("#zoom").oninput=e=>{
+      if(!points[active]||!focus)return;
+      zooms[active]=Number(e.target.value);
+      points[active].confirmed=false;paint();
+    };
+    $("#saveDetail").onclick=exportDetail;
+  }
   $("#review").hidden=$("#record").hidden=false;
   labels.forEach((t,i)=>{
     const b=document.createElement("button");
@@ -186,8 +412,12 @@ if(!phases){
   };
   $("#record").onclick=()=>{
     const img=images[0];
-    const record={title,mode,demo,width:img.width,height:img.height,origin:"原图左上角 (0, 0)，向右、向下为正，单位为像素",
-      items:points.map((pt,i)=>({id:i+1,label:labels[i],...config.cues[i],pixel:pixel(pt),observation:pt.observation.trim()}))};
+    const record={title,mode,demo,font:config.font,width:img.width,height:img.height,origin:"原图左上角 (0, 0)，向右、向下为正，单位为像素",
+      ...(mode==="parts"?{layout:focus?"focus":"labels",caption:config.caption,assumptions:config.assumptions}:{}),
+      items:points.map((pt,i)=>({id:i+1,label:labels[i],...config.cues[i],pixel:pixel(pt),observation:pt.observation.trim(),
+        ...(focus?{zoom:zooms[i],crop:crop(i),detailCrop:crop(i,true),note:config.notes[i]}:{})}))};
+    if(compareSite)record.comparison={result:$("#siteCheck").value,note:$("#siteNote").value.trim()};
+    if(mode==="site")record.site=config.site;
     download(new Blob([JSON.stringify(record,null,2)],{type:"application/json"}),"points.local.json");
   };
 }

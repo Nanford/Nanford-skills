@@ -9,6 +9,7 @@ import sys
 from zipfile import BadZipFile
 
 from visual_routes import ROUTES
+from finishes import finishes
 
 # 以工程目录为边界，避免把历史成稿、回归副本或另一次输出重复计入。
 IGNORE = {"outputs", "bid-projects", "shizu-projects", "skill更新", "最终交付文件",
@@ -128,7 +129,7 @@ def catalog(path):
     return rows
 
 
-def survey(root, destination, profile=None):
+def survey(root, destination, profile=None, building=None):
     files, issues, clues, books = [], [], [], {}
     for path in sources(root, destination):
         rel = path.relative_to(root)
@@ -187,7 +188,9 @@ def survey(root, destination, profile=None):
         issues.append("工程类型未唯一确定。核对标段后按专业选图，可用 --profile 指定。")
     if not any(r["role"] == "招标条款" for r in files):
         issues.append("未定位招标正文。暗标、颜色、页数和图注均待核。")
+    materials = finishes(root, files, building, issues) if building is not None else []
     return {"project": root.name, "root": str(root), "profile": chosen, "suggestions": possible,
+            "building": building, "finishes": materials,
             "counts": dict(counts), "files": files, "catalogs": books,
             "plans": plans, "clues": clues, "issues": issues}
 
@@ -204,6 +207,13 @@ def report(projects):
         if key:
             lines += [ROUTES[key].check, ""]
         lines.extend(f"- {issue}" for issue in item["issues"])
+        if item.get("building"):
+            lines += ["", f"### {item['building']} · 单体清单材料线索", "",
+                      "仅列同名清单的名称和特征，行号按工作表从1起算。图纸仍按工程检索，须核实单体、版本与补疑。"]
+            for book in item["finishes"]:
+                lines += ["", book["file"], ""]
+                for r in book["rows"]:
+                    lines.append(f"- {r['sheet']} 第{r['row']}行　{r['name']}　{r['description']}")
         for plan in item["plans"]:
             refs = plan["sources"]
             lines += ["", f"### {plan['subject']}", ""]
@@ -231,6 +241,7 @@ def main(argv=None):
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("root", type=Path)
     cli.add_argument("--out", type=Path, required=True)
+    cli.add_argument("--building", help="按完整单体名核查同名土建清单，如村民活动中心或1号楼")
     mode = cli.add_mutually_exclusive_group()
     mode.add_argument("--corpus", action="store_true", help="一级子目录各为一个独立工程")
     mode.add_argument("--profile", choices=tuple(ROUTES))
@@ -241,11 +252,13 @@ def main(argv=None):
             raise ValueError("须指定工程目录与尚不存在的输出目录")
         roots = [root]
         if args.corpus:
+            if args.building is not None:
+                raise ValueError("--building 仅用于单工程，不能跨工程汇总材料")
             roots = [p for p in sorted(root.iterdir()) if p.is_dir() and not p.is_symlink()
                      and not skip(p.name) and p.resolve().is_relative_to(root)]
         if not roots:
             raise ValueError("未找到项目子目录")
-        projects = [survey(p, out, args.profile) for p in roots]
+        projects = [survey(p, out, args.profile, args.building) for p in roots]
         out.mkdir(parents=True)
         (out/"survey.local.json").write_text(
             json.dumps(projects, ensure_ascii=False, indent=2)+"\n", encoding="utf-8")
