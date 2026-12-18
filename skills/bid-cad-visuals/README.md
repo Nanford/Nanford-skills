@@ -10,6 +10,16 @@ Agent 从 `image-prompts.md` 逐幅读取缩进的画面提示词，附上已核
 
 以下命令用于本地准备素材和核图。单独执行 Python 命令只会生成输入文件，生图调用由运行技能的 Agent 发起。在技能目录用 PowerShell 和 Python 3.10+ 运行，复跑时将 `--out` 换成新目录。
 
+## v0.8 · 施工场布图制作与核查
+
+按[场布标准与操作说明](references/site-standards.md)核对总体与单位工程平面、临水临电、交通消防及阶段变化。下列命令仅读取[合成算例](examples/site-standards.json)，在新目录生成本地核对单和可打印的运输路线坐标核对图，不调用生图工具或修改参考库。
+
+```powershell
+python -B .\scripts\plan_site.py --spec .\examples\site-standards.json --audit --out .\outputs\场布核对01
+```
+
+全场配置须有 `scope` 和各期 `checks`。旧版全场配置先补资料，已核原图库保留，新版本另建库。局部复用保留 `local_only: true`。待核阶段不进入生图输入，数值仅筛查所填条件。确认核对单和底图后按下节核图。
+
 ## v0.7 · 场布图续图与标注
 
 场布图按工程、分区和版本保留无字原图与标注。原图、机位或依据发生变化时，旧落点不能直接使用。新增机位需要实图对照。仅有备图清单时，先核实定位依据。使用 Python 3.10+，核图需 Pillow 和支持本地文件指纹校验的浏览器。

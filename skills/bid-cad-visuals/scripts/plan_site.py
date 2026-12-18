@@ -6,6 +6,7 @@ import sys
 
 from image_tasks import ImageTask, announce, prompt_sheet, review_status
 import site_records
+import site_standards
 
 
 ANGLES = (
@@ -23,7 +24,7 @@ def field(row, key, problems, title, *, visible=False):
     if not value:
         problems.append("缺" + title)
     # 依据本身也可能带有保留意见。即使四项画面描述齐全，也不能据此放行。
-    elif any(t in value for t in ("待核", "待确认", "待定", "未核实", "未核定", "未知", "待补", "尚未确定")):
+    elif any(t in value for t in ("待核", "待确认", "待定", "未核", "未确认", "未知", "待补", "尚未确定")):
         problems.append(title + "尚未确定")
     if visible and (len(value.splitlines()) > 1 or value.startswith("/") or
                     any(t in value.lower() for t in ("\\", ":/", "file:", "../"))):
@@ -38,16 +39,39 @@ def notes(row, key):
     return [v.strip() for v in values]
 
 
-def plan(spec, gray=False):
+def plan(spec, gray=False, *, audit=False):
     if not isinstance(spec, dict) or not isinstance(spec.get("stages"), list) or not spec["stages"]:
         raise ValueError("stages 须列出至少一个实际布置阶段")
     issues = notes(spec, "pending")
+    local = spec.get("local_only", False)
+    if type(local) is not bool:
+        raise ValueError("local_only 须为布尔值")
+    scope = spec.get("scope")
+    strict = "scope" in spec or any(isinstance(r, dict) and "checks" in r for r in spec["stages"])
+    if local and strict:
+        raise ValueError("局部原图不能代替全场依据，local_only 与 scope、checks 分开使用")
+    strict = strict or (audit and not local)
     basis = field(spec, "basis", issues, "底图及部署出处")
     base = field(spec, "base", issues, "场界与固定参照", visible=True)
     review = ["# 分阶段场布核对单", "", f"底图与部署依据　{basis or '待补'}", "",
               "三个机位供选用，不能替代正式施工总平面图。逐段核对路线、作业空间、临设变动和图例。", ""]
+    if local:
+        review += ["仅限局部作业区。未核全场，不推导出入口、通行条件和防火间距。", ""]
+    elif strict:
+        if not isinstance(scope, str) or scope not in site_standards.SCOPES:
+            issues.append("缺图纸范围 scope，施工总平面填 overall，单位工程现场平面填 unit")
+        else:
+            review += [site_standards.SCOPES[scope], ""]
+        review += ["仅筛查所填资料与部分数值，未验证原图、全部规范或专项设计，不作为合规结论。", ""]
+        if not spec.get("landmarks"):
+            review += ["缺少固定参照 landmarks，不能进入三维生图和核图。", ""]
+            if not audit:
+                issues.append("缺固定参照 landmarks")
+    else:
+        review += ["旧版备图记录，未核场布标准。新全场图须补齐 scope 与逐阶段 checks。", ""]
     tasks, first, labels = [], {}, set()
     latest_overview = None
+    identities = {}
     style = "全图黑白灰，按明度和纹理区分区域。" if gray else "材料固有色，低饱和度，自然日光。"
     for i, row in enumerate(spec["stages"], 1):
         if not isinstance(row, dict):
@@ -62,21 +86,29 @@ def plan(spec, gray=False):
         route = field(row, "route", pending, "出入口至作业面的路线", visible=True)
         yard = field(row, "yard", pending, "加工堆放及作业面关系", visible=True)
         landmarks = site_records.describe(spec, row, pending, field)
-        angles = row.get("angles", [a[0] for a in ANGLES])
+        angles = row.get("angles", ["overview", "work"] if local else [a[0] for a in ANGLES])
         if (not isinstance(angles, list) or "overview" not in angles or
                 any(k not in ("overview", "access", "work") for k in angles)):
             raise ValueError("angles 须含 overview，选配 access 和 work")
+        if local and "access" in angles:
+            pending.append("局部范围不能推演全场进场运输机位，门区细节限已核原图裁区")
         details = notes(row, "details")
         review += [f"## {i:02d}　{label}", "", f"阶段依据　{source or '待补'}", ""]
         for obj in spec.get("landmarks", []) + row.get("landmarks", []):
+            if identities.setdefault(obj["id"], obj.get("label")) != obj.get("label"):
+                raise ValueError(f"参照 {obj['id']} 在不同阶段指向不同名称，请区分对象编号")
             review.append(f"- {obj['id']}　{obj.get('label', '')}　{obj.get('note', '')}　"
                           f"落点 {obj.get('target', '')}　依据 {obj.get('source', '')}")
         review += [f"- 局部备选　{item}。核对本阶段母图、相邻参照与裁区。" for item in details]
+        layout = site_standards.assess(row, pending, review, field) if strict else ""
         if pending:
             # 未核的阶段不得作为后续参考，也不进入图片工具的输入文件。
             review += [f"- 待核　{reason}" for reason in pending] + [""]
             continue
-        facts = "".join(part.rstrip("。") + "。" for part in (base, show, route, yard))
+        if audit:
+            review += ["本阶段所填筛查项未触发拦截，仍须对照原图和专项资料复核。", ""]
+            continue
+        facts = "".join(part.rstrip("。") + "。" for part in (base, show, route, yard, layout) if part)
         if landmarks:
             facts += "逐项保持这些可见关系，遮挡处不补画。" + landmarks
         for angle, title, section, camera in ANGLES:
@@ -104,7 +136,9 @@ def plan(spec, gray=False):
             first.setdefault(angle, filename)
             review.append(f"- {section}　{title}　`{Path(filename).stem}`")
         review.append("")
-    if tasks:
+    if audit:
+        review.append("本次仅核对资料，未生成图片任务或变更参考库。")
+    elif tasks:
         if not spec.get("landmarks"):
             review += [review_status(tasks), ""]
         review.append("逐幅确认同阶段各机位位置相符、同机位跨阶段变化有依据。")
@@ -137,12 +171,29 @@ def main():
     cli.add_argument("--library", type=Path, help="项目固定参考库，默认与配置同目录同名，后缀 .site.local")
     cli.add_argument("--guide", type=Path, help="首幅定位参考图，使用时各轮沿用同一份")
     action = cli.add_mutually_exclusive_group()
+    action.add_argument("--audit", action="store_true", help="仅核查资料，输出本地核对单，不读写参考库")
     action.add_argument("--check", nargs=2, metavar=("VIEW", "IMAGE"), help="核对机位无字图并准备标注页")
     action.add_argument("--approve", type=Path, help="含无字图和已确认 points.local.json 的核图目录")
     cli.add_argument("--hide", action="append", default=[], help="该机位不可见的参照，格式为 编号=原因")
     args = cli.parse_args()
     try:
         spec = json.loads(args.spec.read_text(encoding="utf-8-sig"))
+        if args.audit:
+            if args.hide or args.guide or args.library:
+                raise ValueError("--audit 不能与核图参数混用")
+            _, review = plan(spec, args.monochrome, audit=True)
+            from site_routes import route_sheet
+            sheet = route_sheet(spec)
+            args.out.mkdir(parents=True, exist_ok=False)
+            if sheet:
+                (args.out/"routes.local.html").write_text(sheet, encoding="utf-8")
+                review += "\n[运输路线坐标核对图](routes.local.html)\n"
+            (args.out/"review.local.md").write_text(review, encoding="utf-8")
+            print(f"仅核查资料，结果见 {args.out.resolve() / 'review.local.md'}")
+            return
+        # 命令行新建全场任务默认核查。旧版函数接口仍可读取原有机位清单。
+        if isinstance(spec, dict) and not spec.get("local_only"):
+            spec.setdefault("scope", "")
         library = args.library or args.spec.with_suffix(".site.local")
         tasks = prepare(spec, args.out, args.monochrome, library=library, check=args.check,
                         approve=args.approve, hide=args.hide, guide=args.guide)

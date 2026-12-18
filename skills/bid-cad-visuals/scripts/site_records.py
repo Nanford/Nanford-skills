@@ -75,6 +75,9 @@ def board(spec, task, gray, hidden, digest, refs):
     # 只绑定本期所用的资料和前置图，不因追加后续阶段而废弃同一首图。
     basis = [spec["basis"], spec["base"], stage["source"], stage["label"],
              task.prompt, objects, len(fixed), refs, hidden]
+    # 量测值、依据或布置变化，即使可见描述不变也须重核。旧局部库沿用原指纹。
+    if "scope" in spec or "checks" in stage:
+        basis.extend([spec.get("scope"), stage.get("checks")])
     site = dict(view=Path(task.filename).stem, sha256=digest, basis=fingerprint(basis),
                 hidden=hidden, references=list(refs))
     # 编号取自全组首次出现的顺序。换机位遮住某处时保留空号，不能让其余图注串号。
