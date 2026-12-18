@@ -1,0 +1,349 @@
+{
+  "demo": true,
+  "scope": "unit",
+  "basis": "合成示例，不用于实际投标。所有清单、数量、位置、日期均为演示假设。",
+  "base": "两栋保留的单层砖墙库房东西并列，中间有隔离通道，南侧入口内接环路，北口只出不进",
+  "frame": {
+    "axes": "east-north",
+    "source": "合成图 Z01 北向朝上，米制局部坐标",
+    "tender": "合成技术要求第六项，分区改造需解释作业交接，无补遗调整，图中不显示投标人信息"
+  },
+  "sequence": {
+    "project": "教学算例·分段改造",
+    "source": "合成网络计划 S01 第1版，与部署表及横道图同源",
+    "works": {
+      "P": {
+        "label": "围挡与分区",
+        "zone": "门区",
+        "drawing": "合成图 Z01",
+        "bill": "合成临建措施表第1项",
+        "method": "合成部署第1节",
+        "handover": "场地清点后分区接收",
+        "show": "临时隔离和场内标线正在布设",
+        "after": "入口接驳和两栋之间的隔离通道"
+      },
+      "W": {
+        "label": "外墙作业",
+        "zone": "西库外侧",
+        "drawing": "合成图 W01 西立面",
+        "bill": "合成清单第2项",
+        "method": "合成方案第2节",
+        "handover": "西区隔离后独立交接外侧场地",
+        "requires": ["P"],
+        "occupies": ["西侧支路"],
+        "pin": "wall",
+        "show": "外架沿外墙展开，留出门前通行空间",
+        "use": {
+          "crew": 3,
+          "truck": 1,
+          "yard": 1
+        }
+      },
+      "E": {
+        "label": "室内管线安装",
+        "zone": "东库室内",
+        "drawing": "合成图 E01 天花剖面",
+        "bill": "合成清单第3项",
+        "method": "合成方案第3节",
+        "handover": "东区门内作业面单独移交，与西侧作业隔离",
+        "requires": ["P"],
+        "occupies": ["东侧支路"],
+        "pin": "duct",
+        "show": "东库内仅安装一段吊挂风管，外部围护保留",
+        "use": {
+          "crew": 2
+        }
+      },
+      "F": {
+        "label": "临设清退与恢复",
+        "zone": "入口内侧",
+        "drawing": "合成图 Z03",
+        "bill": "合成清单第6项",
+        "method": "合成方案第5节",
+        "handover": "东、西两区围护移交后恢复地面",
+        "requires": ["L","R"],
+        "show": "保留原有库房，入口内侧恢复硬化面，外架已经撤除"
+      }
+    },
+    "resources": {
+      "crew": {
+        "kind": "crew",
+        "name": "施工人员",
+        "total": 5,
+        "start_day": 6,
+        "end_day": 23,
+        "source": "合成用工表第2行"
+      },
+      "truck": {
+        "kind": "plant",
+        "name": "卸料车",
+        "total": 1,
+        "start_day": 13,
+        "end_day": 20,
+        "source": "合成机械表第1行"
+      },
+      "yard": {
+        "kind": "facility",
+        "name": "西侧临时卸料位",
+        "total": 1,
+        "start_day": 6,
+        "end_day": 46,
+        "source": "合成临时用地表第1行"
+      }
+    }
+  },
+  "landmarks": [
+    {
+      "id": "gate",
+      "xy": [30,0],
+      "label": "南侧入口",
+      "note": "内侧接入场内环路",
+      "target": "入口中间通行面",
+      "source": "合成图 Z01、E01"
+    },
+    {
+      "id": "exit",
+      "xy": [60,65],
+      "label": "北侧出口",
+      "note": "靠近场外支路",
+      "target": "北侧出口硬化面",
+      "source": "合成图 Z01、E01"
+    },
+    {
+      "id": "wall",
+      "xy": [18,30],
+      "label": "西库外墙",
+      "note": "西侧支路紧邻西库",
+      "target": "西库可见的南墙墙脚",
+      "source": "合成图 Z01、E01"
+    },
+    {
+      "id": "roof",
+      "xy": [69,30],
+      "label": "东库屋面",
+      "note": "位于东侧支路以西",
+      "target": "保留屋面的东侧檐口",
+      "source": "合成图 Z01、E01"
+    }
+  ],
+  "stages": [
+    {
+      "label": "开工准备",
+      "day": 3,
+      "activities": ["P"],
+      "source": "合成布置图 Z01 与示例部署第1节",
+      "show": "两栋既有库房保留原貌",
+      "route": "南口进入沿环路分流至各侧支路后从北口驶离",
+      "yard": "按需配送，不设固定加工棚",
+      "checks": {
+        "layout": "南进北出，两栋库房之间保留隔离带",
+        "fire": {
+          "source": "合成图 F01 临时消防环路及净高剖面",
+          "gates": 2,
+          "mode": "loop",
+          "width_m": 5,
+          "clear_m": 5,
+          "to_building": [
+            {
+              "pair": "场内值守房至西库",
+              "kind": "other",
+              "gap_m": 12,
+              "source": "合成图 F01 最近边线"
+            }
+          ]
+        },
+        "drawing": {"result":"核北向、图例、米制定位和匿名图签","source":"合成布置图 Z01 与示例部署第1节"},
+        "existing": {"result":"既有库房与边界外管线按图保护","source":"合成布置图 Z01 与示例部署第1节"},
+        "works": {"result":"两栋既有库房保留原貌","source":"合成布置图 Z01 与示例部署第1节"},
+        "logistics": {"result":"办公生活场外解决，人员与车辆分区，两侧支路独立","source":"合成布置图 Z01 与示例部署第1节"},
+        "water": {"result":"东口接水，冲洗水沉淀后回用","source":"合成布置图 Z01 与示例部署第1节"},
+        "power": {"result":"利用南侧接入点，沿围挡敷设并防护","source":"合成布置图 Z01 与示例部署第1节"},
+        "safety": {"result":"保留消防环路和疏散口，水源与救援场地另核消防图","source":"合成布置图 Z01 与示例部署第1节"},
+        "environment": {"result":"门区冲洗，作业范围设隔离，建筑垃圾分类外运","source":"合成布置图 Z01 与示例部署第1节"},
+        "changes": {"result":"设置隔离并划分两处工作面","source":"合成布置图 Z01 与示例部署第1节"}
+      },
+      "cameras": {
+        "overview": {
+          "kind": "overview",
+          "section": "合成第六项施工部署",
+          "source": "合成布置图 Z01 与示例部署第1节",
+          "station": "场地南侧高空",
+          "target": "东西库之间的通道",
+          "eye": [
+            45,
+            -60
+          ],
+          "aim": [45,30],
+          "visible": ["gate","exit","wall","roof"],
+          "focus": "分清南北门、两栋库房和隔离通道，保留外轮廓",
+          "exclude": "拆掉保留库房、臆造塔吊或场内宿舍"
+        }
+      }
+    },
+    {
+      "label": "分区改造",
+      "activities": ["E","W"],
+      "source": "合成布置图 Z02 与示例部署第2节",
+      "show": "东西库分区作业，东侧室内从室外视角不可透视",
+      "route": "南口进入沿环路分流至各侧支路后从北口驶离",
+      "yard": "西侧临时卸料位在支路边，材料不占环路",
+      "checks": {
+        "layout": "南进北出，两栋库房之间保留隔离带",
+        "fire": {
+          "source": "合成图 F01 临时消防环路及净高剖面",
+          "gates": 2,
+          "mode": "loop",
+          "width_m": 5,
+          "clear_m": 5,
+          "to_building": [
+            {
+              "pair": "场内值守房至西库",
+              "kind": "other",
+              "gap_m": 12,
+              "source": "合成图 F01 最近边线"
+            }
+          ]
+        },
+        "drawing": {"result":"核北向、图例、米制定位和匿名图签","source":"合成布置图 Z02 与示例部署第2节"},
+        "existing": {"result":"既有库房与边界外管线按图保护","source":"合成布置图 Z02 与示例部署第2节"},
+        "works": {"result":"东西库分区作业，东侧室内从室外视角不可透视","source":"合成布置图 Z02 与示例部署第2节"},
+        "logistics": {"result":"办公生活场外解决，人员与车辆分区，两侧支路独立","source":"合成布置图 Z02 与示例部署第2节"},
+        "water": {"result":"东口接水，冲洗水沉淀后回用","source":"合成布置图 Z02 与示例部署第2节"},
+        "power": {"result":"利用南侧接入点，沿围挡敷设并防护","source":"合成布置图 Z02 与示例部署第2节"},
+        "safety": {"result":"保留消防环路和疏散口，水源与救援场地另核消防图","source":"合成布置图 Z02 与示例部署第2节"},
+        "environment": {"result":"门区冲洗，作业范围设隔离，建筑垃圾分类外运","source":"合成布置图 Z02 与示例部署第2节"},
+        "changes": {"result":"保留通路，西侧卸料和东库室内作业分开","source":"合成布置图 Z02 与示例部署第2节"}
+      },
+      "cameras": {
+        "overview": {
+          "kind": "overview",
+          "section": "合成第六项施工部署",
+          "source": "合成布置图 Z02 与示例部署第2节",
+          "station": "场地南侧高空",
+          "target": "东西库之间的通道",
+          "eye": [
+            45,
+            -60
+          ],
+          "aim": [45,30],
+          "visible": ["gate","exit","wall","roof"],
+          "focus": "分清南北门、两栋库房和隔离通道，保留外轮廓",
+          "exclude": "拆掉保留库房、臆造塔吊或场内宿舍",
+          "hidden": {
+            "duct": "东库完整屋面遮挡室内"
+          }
+        },
+        "inside": {
+          "kind": "work",
+          "station": "东南外侧高位",
+          "target": "两库作业交界处",
+          "eye": [
+            114,
+            -45
+          ],
+          "aim": [45,30],
+          "source": "合成布置图 Z02 与示例部署第2节",
+          "section": "合成第六项交接组织",
+          "focus": "东库局部揭示梁下风管，远处西库外侧脚手架与通路相邻",
+          "exclude": "揭开整栋屋面、两区混作",
+          "visible": ["wall","duct","roof"],
+          "hidden": {
+            "gate": "南门在左侧画外",
+            "exit": "北口在右侧画外"
+          },
+          "cut": {
+            "open": "东库南端一跨屋面",
+            "reveal": "梁底吊架和连接的风管直段",
+            "keep": "相邻屋面、东檐、梁柱及西库围护",
+            "source": "合成剖面 E01 第2节点"
+          }
+        }
+      },
+      "retain": ["P"],
+      "board_camera": "inside",
+      "landmarks": [
+        {
+          "id": "duct",
+          "label": "风管",
+          "xy": [67,31],
+          "note": "东库梁下的单段风管",
+          "target": "风管直段的外侧面",
+          "source": "合成剖面 E01"
+        }
+      ],
+      "risks": [
+        {
+          "no": 2,
+          "label": "外架搭拆部位",
+          "task": "W",
+          "pin": "wall",
+          "note": "定位至西库沿墙作业带",
+          "drawing": "合成立面 W01",
+          "source": "合成危大清单第2条，仅供排版演示"
+        },
+        {
+          "no": 5,
+          "label": "屋面作业部位",
+          "task": "R",
+          "pin": "roof",
+          "note": "仅标东库屋面位置，属后续工序",
+          "drawing": "合成屋面图 E02",
+          "source": "合成危大清单第5条，仅作示例，不作危大判类依据"
+        }
+      ]
+    },
+    {
+      "label": "收尾恢复",
+      "day": 55,
+      "activities": ["F"],
+      "source": "合成布置图 Z03 与示例部署第3节",
+      "show": "外立面和屋面修缮已完成，通道保留至恢复结束",
+      "route": "南口进入沿环路分流至各侧支路后从北口驶离",
+      "yard": "按需配送，不设固定加工棚",
+      "checks": {
+        "layout": "南进北出，两栋库房之间保留隔离带",
+        "fire": {
+          "source": "合成图 F01 临时消防环路及净高剖面",
+          "gates": 2,
+          "mode": "loop",
+          "width_m": 5,
+          "clear_m": 5,
+          "to_building": [
+            {
+              "pair": "场内值守房至西库",
+              "kind": "other",
+              "gap_m": 12,
+              "source": "合成图 F01 最近边线"
+            }
+          ]
+        },
+        "drawing": {"result":"核北向、图例、米制定位和匿名图签","source":"合成布置图 Z03 与示例部署第3节"},
+        "existing": {"result":"既有库房与边界外管线按图保护","source":"合成布置图 Z03 与示例部署第3节"},
+        "works": {"result":"外立面和屋面修缮已完成，通道保留至恢复结束","source":"合成布置图 Z03 与示例部署第3节"},
+        "logistics": {"result":"办公生活场外解决，人员与车辆分区，两侧支路独立","source":"合成布置图 Z03 与示例部署第3节"},
+        "water": {"result":"东口接水，冲洗水沉淀后回用","source":"合成布置图 Z03 与示例部署第3节"},
+        "power": {"result":"利用南侧接入点，沿围挡敷设并防护","source":"合成布置图 Z03 与示例部署第3节"},
+        "safety": {"result":"保留消防环路和疏散口，水源与救援场地另核消防图","source":"合成布置图 Z03 与示例部署第3节"},
+        "environment": {"result":"门区冲洗，作业范围设隔离，建筑垃圾分类外运","source":"合成布置图 Z03 与示例部署第3节"},
+        "changes": {"result":"清退临时卸料区，恢复入口铺装","source":"合成布置图 Z03 与示例部署第3节"}
+      },
+      "cameras": {
+        "overview": {
+          "kind": "overview",
+          "section": "合成第六项施工部署",
+          "source": "合成布置图 Z03 与示例部署第3节",
+          "station": "场地南侧高空",
+          "target": "东西库之间的通道",
+          "eye": [
+            45,
+            -60
+          ],
+          "aim": [45,30],
+          "visible": ["gate","exit","wall","roof"],
+          "focus": "分清南北门、两栋库房和隔离通道，保留外轮廓",
+          "exclude": "拆掉保留库房、臆造塔吊或场内宿舍"
+        }
+      }
+    }
+  ]
+}

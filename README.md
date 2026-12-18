@@ -353,9 +353,9 @@ gh skill install Nanford/Nanford-skills skills/hefeishizu-bid --agent claude-cod
 
 ### bid-cad-visuals
 
-**图筑 · 施工组织设计配图 v0.8**。结合施组正文、招标文件、清单和图纸，按章节选配效果图、结构示意图、分阶段场布图、场布局部及工艺图。场布图按施工阶段核查图纸依据、消防通行与防火间距，可叠核运输中心线和避让范围。生图由当前 Agent 调用内置图片工具完成。
+**图筑 · 施工组织设计配图 v0.11**。结合施组正文、招标文件、清单和图纸，按章节选配效果图、结构示意图、分阶段场布图、场布局部及工艺图。场布图按施工阶段核查图纸依据、消防通行与防火间距，可叠核运输中心线和避让范围。生图由当前 Agent 调用内置图片工具完成。
 
-场布图按项目保存无字原图、标注说明和引线落点。同一机位可直接复用，新增视角须对照场界、便道、材料堆放点和作业面。图纸依据不足的部位保留待核。
+依据施工进度计划选择场布阶段，以首图锁定场界、道路和保留物。各阶段总览图核准后，可在离线网页中拖动对比任意两期，查看设备进退场、临设迁移和作业面变化，也可切换单图查看标注。图纸依据不足的部位保留待核。
 
 [Skill 入口](skills/bid-cad-visuals/SKILL.md) · [安装后使用与示例](skills/bid-cad-visuals/README.md) · [分专业配图与核对](skills/bid-cad-visuals/references/field-guide.md) · [施工场布图制作与核查](skills/bid-cad-visuals/references/site-standards.md)
 

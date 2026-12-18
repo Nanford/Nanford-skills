@@ -42,6 +42,7 @@ button:disabled{opacity:.43;cursor:default}button[aria-pressed=true],#save{color
 "use strict";
 const config=/*BOARD_CONFIG*/;
 const {mode,labels,gray,demo,title}=config, views=mode==="views", phases=mode==="phases"||views;
+const sequence=config.schedule, panel=sequence&&!phases;
 const $=s=>document.querySelector(s), canvas=$("#board"), ctx=canvas.getContext("2d");
 const cols=labels.length===2||labels.length===4?2:3;
 const images=Array(phases?labels.length:1).fill(null), points=labels.map(()=>null), buttons=[];
@@ -54,11 +55,22 @@ let active=0;
 $("h1").textContent=title+(demo?" · 合成示例":"");
 $("#hint").textContent=(views?"按图名载入同一单体的不同机位。核对屋脊、开口、材料与方向。":phases?"按阶段分别载入已核准的同机位底图。":"对照核对单选择编号，点击目标，再核对原图局部。移点须重核，更换底图清空全部记录。")
   +" 仅在本机处理，刷新后清空。"+(gray?"导出使用灰度。":"");
-const compareSite=mode==="site"&&config.site.references.length>0;
+const siteCamera=mode==="site"&&config.site.camera;
+if(sequence)$("#hint").textContent="只载入本目录中已核准的同版底图。"+(panel?"编号沿用核准落点，修改部位须回到原图复核。":"各期按计划顺序排版，缺图或错图不能导出。");
+const compareSite=mode==="site"&&(config.site.references.length>0||!!siteCamera);
 if(compareSite){
   const controls=document.createElement("div");
   controls.innerHTML='<p id="siteRefs">对照已核原图　</p><select id="siteCheck" aria-label="场布对照结果"><option value="">待对照</option><option value="match">已核实一致或有依据的阶段变化</option><option value="reject">细节有差异，退回</option></select> <input id="siteNote" aria-label="场布对照说明" size="46" style="max-width:96%;padding:7px" placeholder="记录固定参照、材料与通道的关系和变化依据">';
   $("#hint").after(controls);
+  if(siteCamera){
+    const info=document.createElement("p");
+    const names=siteCamera.left_right.map(key=>labels[config.cues.findIndex(c=>c.key===key)]);
+    const order=names.length?"　左侧应为"+names[0]+"，右侧应为"+names[1]+"。":"";
+    info.textContent=siteCamera.direction+"　"+siteCamera.focus+"。"+order+"　排除："+siteCamera.exclude+
+      "。"+Object.values(siteCamera.hidden).map(v=>"　不入镜："+v).join("");
+    controls.prepend(info);
+    $("#siteNote").placeholder="记录本方向的左右、前后、遮挡与保留物关系";
+  }
   for(const path of config.site.references){
     const link=document.createElement("a");link.href=path;link.textContent=path;link.target="_blank";link.rel="noopener";
     $("#siteRefs").append(link,"　");
@@ -66,8 +78,10 @@ if(compareSite){
   $("#siteCheck").onchange=$("#siteNote").oninput=refreshReview;
 }
 const topCount=labels.length<=3?labels.length:Math.ceil(labels.length/2);
-const W=phases?cols*960:2400;
-const regularHeight=phases?Math.ceil(labels.length/cols)*620+64:1350+(topCount===labels.length?104:208)+64;
+const W=sequence?2400:phases?cols*960:2400;
+const sequenceCols=labels.length<=4?2:3;
+const sequenceHeight=panel?1230:labels.length===3?1200:182+Math.ceil(labels.length/sequenceCols)*(sequenceCols===2?775:550);
+const regularHeight=sequence?sequenceHeight:phases?Math.ceil(labels.length/cols)*620+64:1350+(topCount===labels.length?104:208)+64;
 let H=regularHeight;
 canvas.width=W;canvas.height=H;
 function write(t,x,y,size,color,width){
@@ -144,7 +158,7 @@ function textAt(c,s,x,y,size,width,bold=true,color="#173448"){
 function badge(i,x,y,r){
   ctx.fillStyle="#153c50";ctx.strokeStyle="white";ctx.lineWidth=4;
   ctx.beginPath();ctx.arc(x,y,r,0,Math.PI*2);ctx.fill();ctx.stroke();
-  write(String(i+1),x,y+1,r*1.22,"white",r*1.6);
+  write(String(panel?sequence.entries[i].no:i+1),x,y+1,r*1.22,"white",r*1.6);
 }
 function locator(i){
   const pt=points[i], [l,t,w,h]=bounds;
@@ -196,6 +210,51 @@ function grayImage(c){
   for(let i=0;i<p.length;i+=4)p[i]=p[i+1]=p[i+2]=Math.round(.299*p[i]+.587*p[i+1]+.114*p[i+2]);
   c.putImageData(data,0,0);
 }
+// 分期与专题均用已核准照片。阶段图保留统一裁幅，专题说明放在图外。
+function scheduleBoard(){
+  const {entries}=sequence;
+  textAt(ctx,title,38,53,48,1570);
+  const sub=panel?sequence.stage+"　·　第"+sequence.day+"天":entries.length+" 个计划节点";
+  textAt(ctx,sub,1700,54,34,654,false,"#146e68");
+  ctx.fillStyle="#397a78";ctx.fillRect(38,98,W-76,4);
+  if(panel){
+    const img=images[0],x=1720;
+    bounds=photo(img,38,131,1645,960);
+    placed.length=0;
+    const step=Math.min(235,966/entries.length);
+    entries.forEach((item,i)=>{
+      if(img){
+        const [l,t,w,h]=bounds;
+        points[i]={x:l+(item.pixel.x+.5)*w/img.width,y:t+(item.pixel.y+.5)*h/img.height,confirmed:true};
+        locator(i);
+      }else points[i]=null;
+      const y=135+step*i;
+      badge(i,x+26,y+34,25);
+      textAt(ctx,item.label,x+68,y+34,36,W-x-110);
+      textAt(ctx,item.detail,x+68,y+82,29,W-x-110,false,"#116966");
+      textAt(ctx,item.note,x+68,y+124,28,W-x-110,false,"#344b59");
+      if(i+1<entries.length){ctx.fillStyle="#d4dfe0";ctx.fillRect(x,y+step-5,W-x-38,2)}
+    });
+  }else{
+    entries.forEach((entry,i)=>{
+      let w=(W-76-(sequenceCols-1)*28)/sequenceCols;
+      let y=130+Math.floor(i/sequenceCols)*(sequenceCols===2?775:550),x=38+(i%sequenceCols)*(w+28);
+      let h=w*9/16;
+      if(entries.length===5&&i>=3)x+=(w+28)/2;
+      if(entries.length===3){
+        [x,y,w,h]=i===0?[38,130,1506,847]:[1572,130+490*(i-1),790,418];
+      }
+      photo(images[i],x,y,w,h);
+      const small=entries.length===3&&i>0;
+      textAt(ctx,"第"+entry.day+"天",x,y+h+38,small?30:35,188,true,"#106b65");
+      textAt(ctx,entry.label,x+198,y+h+38,small?32:38,w-200);
+      if(!small)textAt(ctx,entry.note,x,y+h+82,30,w,false,"#465e69");
+    });
+  }
+  ctx.fillStyle="#e9f0ef";ctx.fillRect(38,H-71,W-76,62);
+  textAt(ctx,sequence.foot,59,H-40,28,1835,false);
+  textAt(ctx,demo?"合成示例，仅供演示":"计划示意，非现场实拍",1945,H-40,28,400,false);
+}
 function exportDetail(){
   if(!focus||!points[active]?.confirmed)return;
   const idx=active,cut=crop(idx,true),detail=document.createElement("canvas");
@@ -241,12 +300,21 @@ function refreshReview(){
   });
   if(mode==="site")buttons.forEach((b,i)=>{b.textContent=b.textContent.replace(/^\d+/,config.cues[i].id)});
   // 完成落点核验仍须对照首图，改变对照结论时立即停用导出。
-  if(compareSite&&images[0]&&($("#siteCheck").value!=="match"||!$("#siteNote").value.trim())){
+  if(compareSite&&images[0]&&($("#siteCheck").value!=="match"||!$("#siteNote").value.trim()||
+      (siteCamera&&/待核|未确认|不一致|看不清|左右颠倒/.test($("#siteNote").value)))){
     $("#record").disabled=$("#save").disabled=true;
     $("#status").textContent=$("#siteCheck").value==="reject"?"场布细节有差异，退回核图。":"请逐项对照已核原图，并记录结果。";
     return;
   }
   const missing=images.filter(x=>!x).length, pending=phases?0:points.filter(p=>!p?.confirmed).length;
+  if(siteCamera&&siteCamera.left_right.length&&!missing&&!pending){
+    const [l,r]=siteCamera.left_right.map(key=>pixel(points[config.cues.findIndex(c=>c.key===key)]).x);
+    if(l>=r){
+      $("#save").disabled=$("#record").disabled=true;
+      $("#status").textContent="画面左右与本机位视线不符，请核对方向、镜像和引线。";
+      return;
+    }
+  }
   $("#save").disabled=$("#record").disabled=missing>0||pending>0||!!config.pending;
   if(focusAllowed){
     const point=points[active];
@@ -267,7 +335,9 @@ function paint(){
   if(H!==nextHeight){H=nextHeight;canvas.height=H}
   ctx.imageSmoothingQuality="high";
   ctx.fillStyle="white";ctx.fillRect(0,0,W,H);
-  if(focus){
+  if(sequence){
+    scheduleBoard();
+  }else if(focus){
     focusBoard();
   }else if(phases){
     images.forEach((img,i)=>{
@@ -290,17 +360,17 @@ function paint(){
       ids.forEach((id,i)=>pin(id,(i+.5)*W/n,y,Math.min(W/n-26,890)));
     }
   }
-  if(!focus){
+  if(!focus&&!sequence){
     ctx.fillStyle="#eef3f5";ctx.fillRect(0,H-64,W,64);
     const foot=views?footerText():mode==="parts"?(config.assumptions?footerText():(demo?"合成示例":"位置示意")+"，编号仅指部位，不表示施工顺序")
       :demo?"合成示例，仅供演示":mode==="risks"?"部位索引，各项施工时段以核定计划为准":"效果示意，非施工依据";
     write((config.caption||title)+"　｜　"+foot,W/2,H-32,30,"#27414d",W-32);
   }
   if(gray)grayImage(ctx);
-  if(!phases)inspectPoint();
+  if(!phases&&!panel)inspectPoint();
   refreshReview();
 }
-// 只在多机位对照时拦截实际相同的画面。不能据此认定不同图片的几何一致。
+// 多机位和核准阶段对照拦截相同画面，仍需人工确认几何一致性。
 function previewKey(img){
   const pc=document.createElement("canvas");
   pc.width=128;pc.height=72;
@@ -311,6 +381,7 @@ function previewKey(img){
 images.forEach((_,i)=>{
   const label=document.createElement("label"), input=document.createElement("input");
   label.className="file";label.textContent=phases?(i+1)+" "+labels[i]:"选择底图";
+  if(sequence)label.textContent+=(phases?"　":" ")+config.filenames[i];
   if(config.filenames)label.title=config.filenames[i];
   input.type="file";input.accept="image/png,image/jpeg";label.append(input);$("#tools").append(label);
   input.onchange=async()=>{
@@ -334,18 +405,18 @@ images.forEach((_,i)=>{
         }
       }
       if(!["image/jpeg","image/png"].includes(file.type))throw new Error();
-      if(views && config.hashes?.[i]){
+      if((views||sequence) && config.hashes?.[i]){
         if(!globalThis.crypto?.subtle){
           $("#status").textContent="当前浏览器无法核验图片指纹，请用支持本地文件校验的浏览器打开。";return;
         }
         const digest=await crypto.subtle.digest("SHA-256",await file.arrayBuffer());
         const hex=Array.from(new Uint8Array(digest),b=>b.toString(16).padStart(2,"0")).join("");
         if(hex!==config.hashes[i]){
-          $("#status").textContent=(i?"该机位图片与核对记录":"图片与核准首图")+"不一致，请载入已核原图或重新核对。";return;
+          $("#status").textContent=sequence?"图片与该阶段已核原图不一致，请重新选择。":(i?"该机位图片与核对记录":"图片与核准首图")+"不一致，请载入已核原图或重新核对。";return;
         }
       }
       const img=new Image();img.src=url;await img.decode();
-      if(views){
+      if(views||(sequence&&phases)){
         img.previewKey=previewKey(img);
         if(images.some(other=>other?.previewKey===img.previewKey)){
           $("#status").textContent="与已载入画面重复，请选择另一个已核机位。";return;
@@ -363,7 +434,7 @@ images.forEach((_,i)=>{
     finally{URL.revokeObjectURL(url);input.value="";input.disabled=false}
   };
 });
-if(!phases){
+if(!phases&&!panel){
   if(focusAllowed){
     $("#zoomTools").hidden=false;
     $("#focus").onchange=e=>{

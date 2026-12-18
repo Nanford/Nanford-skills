@@ -1,10 +1,13 @@
 """按项目保存已核准的场布原图和标注。脚本核验文件与记录，实际部位由读图者确认。"""
+from base64 import b64encode
 from hashlib import sha256
 from io import BytesIO
 import json
 from pathlib import Path
 
 from image_tasks import prompt_sheet
+from site_cameras import board_rule
+from site_sequence import storyboards
 
 
 def read(path):
@@ -64,6 +67,12 @@ def board(spec, task, gray, hidden, digest, refs):
     objects = fixed + stage.get("landmarks", [])
     if not isinstance(hidden, dict):
         raise ValueError("隐藏项须为对象")
+    camera = None
+    if "cameras" in stage:
+        camera = board_rule(spec, stage, Path(task.filename).stem)
+        if hidden and hidden != camera["hidden"]:
+            raise ValueError("不能临时隐藏必见点或更改遮挡依据，请回查本机位")
+        hidden = camera["hidden"]
     visible = [obj for obj in objects if obj["id"] not in hidden]
     if not fixed or not any(obj["id"] not in hidden for obj in fixed):
         raise ValueError("须有能在本图核认的固定参照")
@@ -78,8 +87,17 @@ def board(spec, task, gray, hidden, digest, refs):
     # 量测值、依据或布置变化，即使可见描述不变也须重核。旧局部库沿用原指纹。
     if "scope" in spec or "checks" in stage:
         basis.extend([spec.get("scope"), stage.get("checks")])
+    if camera:
+        basis.extend([spec["frame"], stage["cameras"][Path(task.filename).stem.split("-", 2)[2]]])
+    if "_snapshot" in stage:
+        # 清单编号和旁表写法不改场地，避免改图注导致原图失效。
+        snapshot = stage["_snapshot"]
+        basis.extend([spec["sequence"]["source"], snapshot["stamp"], snapshot["day"],
+                      snapshot["resources"], snapshot["works"]])
     site = dict(view=Path(task.filename).stem, sha256=digest, basis=fingerprint(basis),
                 hidden=hidden, references=list(refs))
+    if camera:
+        site["camera"] = camera
     # 编号取自全组首次出现的顺序。换机位遮住某处时保留空号，不能让其余图注串号。
     keys = [o["id"] for o in fixed]
     for prior in spec["stages"][:index]:
@@ -88,7 +106,7 @@ def board(spec, task, gray, hidden, digest, refs):
                  show=o["note"], note=o["note"],
                  target=o["target"]) for o in visible]
     return dict(mode="site", title=stage["label"]+" · "+task.label.split(" ", 1)[1],
-                labels=[o["label"] for o in visible], cues=cues, site=site, gray=gray, demo=False)
+                labels=[o["label"] for o in visible], cues=cues, site=site, gray=gray, demo=spec.get("demo") is True)
 
 
 def board_page(config):
@@ -101,11 +119,14 @@ def verify_points(record, config, size):
     if record.get("mode") != "site" or record.get("site") != config["site"] or (
             record.get("width"), record.get("height")) != size:
         raise ValueError("原图指纹、机位、尺寸或场布依据已变化，须另存版本复核")
-    if config["site"]["references"]:
+    camera = config["site"].get("camera")
+    if config["site"]["references"] or camera:
         comparison = record.get("comparison")
         if (not isinstance(comparison, dict) or comparison.get("result") != "match"
                 or not isinstance(comparison.get("note"), str) or not comparison["note"].strip()):
             raise ValueError("尚未通过参考图对照，差异图不能入库")
+        if camera and any(s in comparison["note"] for s in ("待核", "未确认", "不一致", "看不清", "左右颠倒")):
+            raise ValueError("机位对照仍有疑问，请核实朝向与遮挡")
     items = record.get("items")
     if not isinstance(items, list) or len(items) != len(config["labels"]):
         raise ValueError("标注条数与本机位可见对象不符")
@@ -126,6 +147,11 @@ def verify_points(record, config, size):
                 not 0 <= y < size[1] or (x, y) in seen):
             raise ValueError("标注像素越界或重复")
         seen.add((x, y))
+    if camera and camera["left_right"]:
+        left, right = camera["left_right"]
+        xs = {item["key"]: item["pixel"]["x"] for item in items}
+        if xs[left] >= xs[right]:
+            raise ValueError("画面左右与本机位视线不符，请回查镜像、机位和引线落点")
 
 
 def load_frame(folder, view, spec, task, gray, refs, record=None):
@@ -144,8 +170,43 @@ def load_frame(folder, view, spec, task, gray, refs, record=None):
     config = board(spec, task, gray, record["site"].get("hidden"), digest, refs)
     verify_points(record, config, size)
     config["marks"] = record["items"]
+    config["image_size"] = size
     config["comparison"] = record.get("comparison")
     return path.name, data, config, record
+
+
+def comparison_page(spec, frames, files, gray, log):
+    """只消费已核准的总览图，保留原图字节。不要把核图笔记或项目资料嵌进网页。"""
+    rows = []
+    ratio = None
+    for i, stage in enumerate(spec["stages"], 1):
+        key = f"site-{i:02d}-overview"
+        if key not in frames:
+            return None
+        name, config = frames[key]
+        width, height = config["image_size"]
+        if ratio is None:
+            ratio = width / height
+        # 容许不同编码造成的像素取整。幅面差异过大时不拉伸底图来制造机位一致性。
+        if abs(width - ratio * height) > max(2, 2 * ratio):
+            log.append(f"- {key} 总览图与首图宽高比不一致，请核对原始裁幅后再作拖动对比。")
+            return None
+        snap = stage["_snapshot"]
+        mime = "image/png" if name.endswith(".png") else "image/jpeg"
+        marks = []
+        for mark in config["marks"]:
+            pixel = mark["pixel"]
+            marks.append(dict(no=mark["id"], label=mark["label"], note=mark["note"],
+                              x=(pixel["x"] + .5) / width, y=(pixel["y"] + .5) / height))
+        rows.append(dict(label=stage["label"], day=snap["day"], note=stage["show"],
+                         src="data:" + mime + ";base64," + b64encode(files[name]).decode("ascii"),
+                         marks=marks))
+    if len(rows) < 2:
+        return None
+    template = Path(__file__).resolve().parents[1] / "assets" / "site-compare.html"
+    payload = dict(stages=rows, ratio=ratio, gray=gray, demo=spec.get("demo") is True)
+    safe = json.dumps(payload, ensure_ascii=False, allow_nan=False).replace("<", r"\u003c")
+    return template.read_text(encoding="utf-8").replace("/*DATA*/", safe).encode("utf-8")
 
 
 def run(spec, tasks, review, out, gray, library, check=None, approve=None, hide=(), guide=None):
@@ -168,7 +229,7 @@ def run(spec, tasks, review, out, gray, library, check=None, approve=None, hide=
             raise ValueError("机位未知、待核或已入库。已核图直接复用，变更须另存版本")
     if out.exists():
         raise FileExistsError(f"输出目录已存在，保留原文件 {out}")
-    ready, files, approved, log = [], {}, {}, []
+    ready, files, approved, log, frames = [], {}, {}, [], {}
     candidate = None
     # 定位底图随首图一同保存。换会话后直接使用入库版本，不要求再次指定旧路径。
     guides = list(library.glob("site-guide.*"))
@@ -206,6 +267,7 @@ def run(spec, tasks, review, out, gray, library, check=None, approve=None, hide=
             approved[task.filename] = name
             files[name] = data
             files[view+".local.html"] = board_page(config).encode()
+            frames[view] = (name, config)
             log.append(f"- {view}　复用 `{name}` 和同图已核标注")
             if view == chosen:
                 candidate = (view, name, data, points)
@@ -224,17 +286,26 @@ def run(spec, tasks, review, out, gray, library, check=None, approve=None, hide=
             files[view+suffix] = data
             files["board.local.html"] = board_page(config).encode()
             log.append(f"- {view}　逐点核对 `{view+suffix}`，将落点记录保存到此目录")
-            log.extend(f"- 本图未标　{k}　{v}" for k, v in hidden.items())
+            log.extend(f"- 本图未标　{k}　{v}" for k, v in config["site"]["hidden"].items())
         elif refs:
             ready.append(task._replace(references=refs))
         else:
             log.append(f"- {view}　请提供已核定位图 --guide 或用 --check 核对已有无字首图")
+    if "sequence" in spec:
+        for filename, config in storyboards(spec, frames, gray, log):
+            files[filename] = board_page(config).encode()
+            log.append(f"- {config['title']}　`{filename}`，载入页面列出的同版原图。")
+        comparison = comparison_page(spec, frames, files, gray, log)
+        if comparison:
+            files["site-compare.local.html"] = comparison
+            log.append("- 同机位场布对比　`site-compare.local.html`，已嵌入各期总览原图及核准落点，仅供本地对照。")
     # 仅在新目录保存本次副本。参考库中已有的原图与记录不可覆盖。
     out.mkdir(parents=True, exist_ok=False)
     for name, body in files.items():
         (out/name).write_bytes(body)
     if ready:
-        (out/"image-prompts.md").write_text(prompt_sheet("场布续图", ready), encoding="utf-8")
+        (out/"image-prompts.md").write_text(
+            prompt_sheet("场布续图", ready, demo=spec.get("demo") is True), encoding="utf-8")
     if candidate:
         view, name, data, points = candidate
         library.mkdir(parents=True, exist_ok=True)

@@ -11,7 +11,7 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 
-from dxf_outline import inspect
+from dxf_outline import inspect, layer_role
 
 
 def checksum(path):
@@ -59,7 +59,7 @@ def convert_dwg(source, folder, oda):
 def cad_index(path, keyword):
     notes = []
     scan = inspect(path, notes=notes)
-    layers, issues, candidates = Counter(), Counter(), []
+    layers, issues, candidates, conflicts = Counter(), Counter(), [], Counter()
     for row in scan.pop("candidates"):
         if "issue" in row:
             issues[row["issue"]] += 1
@@ -67,10 +67,33 @@ def cad_index(path, keyword):
         points = row["outline_xy"]
         xs, ys = zip(*points)
         layers[row["layer"]] += 1
+        role = layer_role(row["layer"])
+        if role:
+            conflicts[role] += 1
         candidates.append({"layer": row["layer"], "handle": row["handle"], "vertices": len(points),
+                           "excluded_from_massing": role,
                            "bbox_native": [min(xs), min(ys), max(xs), max(ys)]})
+    counts = scan["entity_counts"]
+    flags = []
+    if scan["unit"] is None:
+        flags.append("单位不明，先看图签并用已知尺寸校尺")
+    if counts.get("INSERT"):
+        flags.append(f"模型空间有{counts['INSERT']}处块引用，另核块内实体、缩放、旋转与外参")
+    if counts.get("POLYLINE"):
+        flags.append("含旧式多段线，当前不展开，必要时单独导出轻量多段线")
+    if conflicts:
+        flags.append("含不宜拉伸为楼体的图层，已单列，仍保留索引")
+    remaining = len(candidates)-sum(conflicts.values())
+    if not remaining:
+        flags.append("无可供选取的单体轮廓，核对图块、布局、外参或配套PDF，不能据此认定空图")
+    elif remaining > 1:
+        flags.append("多条轮廓待核，按图号、图层和句柄定位，禁止按面积或顺序默认选取")
+    if any("\ufffd" in n["text"] for n in notes):
+        flags.append("图中文字有解码异常，请对照原图核读")
     matches = [n for n in notes if not keyword or keyword.casefold() in n["text"].casefold()]
     return {**scan, "text_count": len(notes), "keyword": keyword, "texts": matches,
+            "massing_exclusions": dict(conflicts), "outline_review_count": remaining,
+            "review_flags": flags,
             "candidate_layers": dict(layers.most_common()), "excluded": dict(issues),
             "candidates": candidates}
 
@@ -88,7 +111,7 @@ def pdf_search(path, keyword):
     key = "".join(keyword.split()).casefold()
     if not key:
         raise ValueError("检索词不能为空")
-    matches, blank = [], []
+    matches, blank, suspect = [], [], []
     with pdf_module().open(path) as doc:
         if doc.needs_pass or not len(doc):
             raise ValueError("加密或空 PDF")
@@ -98,6 +121,9 @@ def pdf_search(path, keyword):
             if not text:
                 blank.append(i)
                 continue
+            # CAD 常将字形写入私用区。保留检索线索，同时明确提示回看图签。
+            if "\ufffd" in text or sum("\ue000" <= c <= "\uf8ff" for c in text)*10 >= len(text):
+                suspect.append(i)
             pos = text.casefold().find(key)
             if pos < 0:
                 continue
@@ -107,6 +133,7 @@ def pdf_search(path, keyword):
                             "number_candidates": list(dict.fromkeys(numbers)),
                             "context": text[max(0, pos-35):pos+len(key)+80]})
         return {"keyword": keyword, "pages": len(doc), "matches": matches, "no_text_pages": blank,
+                "suspect_text_pages": suspect,
                 "review": "命中仅供定位。回看图签与版次，分清目录、平剖面及配筋图。空白文字层或乱码需人工看图。"}
 
 
@@ -191,12 +218,17 @@ def main(argv=None):
     print(f"本地待核材料已保存至 {args.out.resolve()}")
     if "matches" in data:
         print(f"命中 {len(data['matches'])}/{data['pages']} 页，无可提取文字 {len(data['no_text_pages'])} 页")
+        if data["suspect_text_pages"]:
+            print("文字编码待核页", data["suspect_text_pages"][:20])
         for row in data["matches"][:20]:
             print(row["page"], "目录线索" if row["catalog_hint"] else row["number_candidates"][:4],
                   row["context"])
     if "texts" in data:
         print(f"单位 {data['unit'] or '待核'}，轮廓候选 {len(data['candidates'])}，"
               f"文字命中 {len(data['texts'])}/{data['text_count']}")
+        print(f"剔除干扰图层后仍有 {data['outline_review_count']} 条待核。", data["massing_exclusions"])
+        for flag in data["review_flags"]:
+            print(flag)
         for row in [r for r in data["texts"] if args.keyword or re.search(
                 "平面|剖面|做法|大样|断面|详图|规划图", r["text"])][:10]:
             print(row["space"], row["handle"], row["text"][:72])

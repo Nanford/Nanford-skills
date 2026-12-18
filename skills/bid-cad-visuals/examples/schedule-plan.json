@@ -1,0 +1,56 @@
+{
+  "project_name": "教学算例·分段改造",
+  "duration_days": 60,
+  "start_date": null,
+  "activities": [
+    {
+      "id": "P",
+      "name": "场地接收与隔离",
+      "from": 1,
+      "to": 2,
+      "days": 5
+    },
+    {
+      "id": "W",
+      "name": "西区外围作业",
+      "from": 2,
+      "to": 3,
+      "days": 18
+    },
+    {
+      "id": "E",
+      "name": "东区室内作业",
+      "from": 2,
+      "to": 4,
+      "days": 16
+    },
+    {
+      "id": "R",
+      "name": "东区屋面修缮",
+      "from": 4,
+      "to": 5,
+      "days": 25
+    },
+    {
+      "id": "L",
+      "name": "西区围护修缮",
+      "from": 3,
+      "to": 5,
+      "days": 23
+    },
+    {
+      "id": "F",
+      "name": "场外临设撤除与恢复",
+      "from": 5,
+      "to": 6,
+      "days": 14
+    }
+  ],
+  "shutdowns": [
+    {
+      "name": "合成停工段",
+      "start_day": 10,
+      "days": 3
+    }
+  ]
+}

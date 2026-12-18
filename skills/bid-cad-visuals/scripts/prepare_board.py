@@ -8,6 +8,7 @@ from architecture import VIEWS, architecture_review, visual_text, wording
 from facades import opening_prompt, visible_faces
 from image_tasks import ImageTask, announce, prompt_sheet, review_status
 from series_prompts import common, continuity_checks, shot
+from site_sequence import STYLE
 
 ROOT = Path(__file__).resolve().parents[1]
 MODES = {"phases": "施工阶段对照图", "parts": "构件位置示意图",
@@ -91,7 +92,7 @@ def prompts(spec, gray):
         label = "01 分解底图" if view == "exploded" else "01 原位底图"
         yield label, wording(view, common(spec), fields, gray)
         return
-    base = ("横向16:9施工组织设计三维工程示意，主体完整入画，结构边界清晰。"
+    base = ("横向16:9施工组织设计三维工程示意，主体完整入画，结构边界清晰。" + STYLE
             + common(spec, stage=mode=="phases") + "。仅表现核准的场地条件和构造。无文字、尺寸、图签、标识、引线和水印。"
             + ("全图黑白灰。" if gray else "保留材料固有色，按指定光源统一投影。"))
     if mode == "phases":
@@ -102,7 +103,7 @@ def prompts(spec, gray):
     else:
         purpose = {
             "risks": "按已核清单和部位做空间索引，允许不同时段的部位合并示意，不暗示同时施工。",
-            "overlap": "同一时段分区作业，各作业面只表现本时段状态。保持分区邻接关系，遮挡位置可用局部剖切。",
+            "overlap": "同一时段分区作业，各作业面只表现本时段状态。保持分区邻接关系，仅按已核剖面说明局部揭示范围。",
         }[mode]
         yield "01 共用底图", base + purpose + "".join(
             f"{item['zone']}，{item['show']}。" for item in spec["items"])
@@ -135,7 +136,8 @@ def prepare(spec, out, gray=False, demo=False):
     review = [f"# {title}核对单", "", guard, "", review_status(tasks), "",
               f"- [ ] {checks[mode]}", "- [ ] 复核所有标签、授权、匿名、配色与插图缩印效果。", ""]
     if mode == "overlap":
-        review += [f"共同时间窗　{spec['window']}", ""]
+        review += [f"共同时间窗　{spec['window']}", "",
+                   "本页仅排版人工提供的时段，不检验交集。涉及进度的场布任务先用 plan_site.py --schedule 核查。", ""]
     if mode in ("phases", "parts"):
         review += ["- [ ] "+c for c in continuity_checks()]
     if mode == "parts":

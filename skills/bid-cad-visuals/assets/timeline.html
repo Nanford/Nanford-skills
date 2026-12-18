@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>场布选图 · 施工时段核对</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f4f6f5;color:#233944;font:15px/1.6 "Microsoft YaHei",sans-serif}
+main{max-width:1240px;margin:auto;padding:32px}header,.bar,.legend{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+header{border-bottom:2px solid #213b46;padding-bottom:16px}h1,h2,p{margin:0}h1{font-size:24px;font-weight:600}h2{font-size:17px}small,.sub{color:#526874;font-size:13px}
+#meta,.legend{font-variant-numeric:tabular-nums}.top{padding:20px 0}.panel{background:#fff;padding:20px 24px;border:1px solid #d5dfdf;border-radius:8px}
+button{font:inherit;color:#20404e;background:white;border:1px solid #bccacc;padding:5px 13px;border-radius:5px;cursor:pointer}
+button:hover{background:#e6f4f0}button:disabled{opacity:.5;cursor:default}button:focus-visible,input:focus-visible{outline:3px solid #dd943a}
+input{accent-color:#006858}input[type=range]{width:100%;margin:15px 0;cursor:pointer}input[type=checkbox]{height:16px;width:16px;flex:none}
+#day{font-size:24px;font-weight:600;color:#006858}#current{margin:10px 0 4px}#active{display:flex;flex-wrap:wrap;gap:6px}
+#active span{background:#e4f3ef;color:#075b53;padding:4px 10px;border-radius:3px}
+#joint{border-top:1px solid #e1e9e6;margin-top:18px;padding-top:14px}#result{font-weight:600;color:#006858}#result.warn,#day.warn{color:#984b1d}
+.legend{margin:22px 0 9px;justify-content:flex-start;gap:16px}.legend h2{margin-right:auto}.legend i{display:inline-block;width:16px;height:11px;margin-right:5px}
+.axis,.row{display:grid;grid-template-columns:minmax(240px,31%) 1fr 124px;gap:12px;align-items:center}
+.row{min-height:41px;border-top:1px solid #edf0ef;padding:4px 0}.row label{display:flex;gap:7px;align-items:center;cursor:pointer;overflow-wrap:anywhere}.id{font-variant-numeric:tabular-nums;color:#647887}
+.track{background:#f0f4f4;height:22px;position:relative;border-radius:2px;overflow:hidden}.track>*{position:absolute;top:0;bottom:0}.task,.legend .task{background:#a5bbc5}.task{top:4px;bottom:4px;border-radius:2px}
+.on .task,.legend .now{background:#00806b}.on label{color:#006657;font-weight:600}.stop{background:repeating-linear-gradient(120deg,#e4cec1,#e4cec1 3px,#f6ede6 3px,#f6ede6 6px)}
+.track:after{content:"";position:absolute;left:var(--day);width:2px;background:#a64d1f;top:0;bottom:0}.axis{color:#5c707b;font-size:13px;padding-bottom:9px}.axis div{display:flex;justify-content:space-between}
+.row small,.axis span:last-child{text-align:right}.selected{background:#f4f9f8}footer{padding-top:14px}
+@media(max-width:750px){main{padding:14px}.panel{padding:14px}h1{font-size:20px}.row{grid-template-columns:1fr auto;gap:4px}.track{grid-column:1/-1;grid-row:2;height:17px}.axis{display:none}.legend{gap:8px;font-size:13px}.legend h2{width:100%}.row small{font-size:12px}#day{font-size:21px}}
+@media print{body{background:white}main{padding:0}button,input{display:none}.row{break-inside:avoid}*{print-color-adjust:exact}}
+</style>
+<main>
+<header><div><small>施工组织设计　/　场布选图</small><h1 id="project"></h1></div><div id="meta"></div></header>
+<div class="top"><section class="panel">
+<div class="bar"><div><span id="day"></span>　<span id="date" class="sub"></span></div>
+<div><button id="prev">上一时段</button> <button id="next">下一时段</button></div></div>
+<input type="range" id="cursor" min="1" value="1" aria-label="查看第几天">
+<div aria-live="polite"><h2 id="current"></h2><div id="active"></div></div>
+<div id="joint"><div class="bar"><h2>核对共同作业时间</h2><button id="clear">清除勾选</button></div>
+<p id="result" aria-live="polite"></p>
+<p class="sub">勾选下方工序可查看交集。时间重合后仍需核实各作业面、移交条件及机械占用。</p></div>
+</section></div>
+<div class="legend"><h2>计划工作与取景日</h2><span><i class="now"></i>当日安排</span><span><i class="task"></i>其他时段</span><span><i class="stop"></i>全场停工</span></div>
+<section class="panel" id="grid"><div class="axis"><span>选择工序</span><div id="ticks"></div><span>计划起止日</span></div></section>
+<footer class="sub" id="foot"></footer>
+</main>
+<script>
+"use strict";
+const data=/*SCHEDULE*/;
+const $=id=>document.getElementById(id), nodes=new Map(), selected=new Set(), n=data.duration, cursor=$("cursor");
+function tag(kind,parent,cls="",text=""){const node=document.createElement(kind); node.className=cls; node.textContent=text;parent.append(node);return node}
+function span(a,b){return "第"+a+(a===b?"":"～"+b)+"天"}
+function bar(track,kind,a,b){let node=tag("i",track,kind);node.style.left=((a-1)*100/n)+"%";node.style.width=((b-a+1)*100/n)+"%"}
+$("project").textContent=data.project;$("meta").textContent="计划工期 "+n+" 天";cursor.max=n;
+$("foot").textContent=(data.network?"按网络最早时间推算，非关键工作有时差，需与批准计划复核。":"按计划起止日核对。")+"停工已在日历中扣除作业显示。日期和分段仅供本地选图，不代表现场实绩。";
+for(const i of new Set([1,Math.ceil(n/4),Math.ceil(n/2),Math.ceil(n*3/4),n]))tag("span",$("ticks"),"",String(i));
+for(const [id,t] of Object.entries(data.tasks).sort((a,b)=>a[1].start-b[1].start)){
+  let row=tag("div",$("grid"),"row"),label=tag("label",row),ck=tag("input",label);
+  ck.type="checkbox";ck.value=id;tag("span",label,"id",id);tag("span",label,"",t.name);
+  const track=tag("div",row,"track");bar(track,"task",t.start,t.end);
+  for(const pair of data.stops)bar(track,"stop",...pair);
+  tag("small",row,"",span(t.start,t.end));nodes.set(id,{row,ck});
+  ck.onchange=()=>{if(ck.checked)selected.add(id);else selected.delete(id);compare()};
+}
+function compare(){
+  for(const [id,el] of nodes)el.row.classList.toggle("selected",selected.has(id));
+  const result=$("result");result.classList.remove("warn");$("clear").disabled=!selected.size;
+  if(selected.size<2){result.textContent=selected.size?"再选一项工序":"勾选两项或更多工序";return}
+  const groups=[];
+  for(const p of data.periods){
+    if(!p.stopped && [...selected].every(k=>p.ids.includes(k))){
+      const last=groups[groups.length-1];
+      if(last&&last[1]+1===p.start)last[1]=p.end;
+      else groups.push([p.start,p.end]);
+    }
+  }
+  result.replaceChildren();
+  if(groups.length){
+    tag("span",result,"","共同作业候选　");
+    for(const [a,b] of groups){const jump=tag("button",result,"",span(a,b));jump.onclick=()=>selectDay(a);result.append(" ")}
+  }else{result.classList.add("warn");result.textContent="无共同作业日。分阶段对照，勿合画为同期开工。"}
+}
+function selectDay(day){
+  cursor.value=day;const pos=data.periods.findIndex(p=>p.start<=day&&day<=p.end),p=data.periods[pos];
+  $("grid").style.setProperty("--day",((day-.5)*100/n)+"%");
+  $("day").textContent="第"+day+"天";$("day").classList.toggle("warn",p.stopped);
+  if(data.start){const t=new Date(data.start+"T00:00:00Z");t.setUTCDate(t.getUTCDate()+day-1);$("date").textContent=t.toISOString().slice(0,10)}
+  $("prev").disabled=!pos;$("next").disabled=pos===data.periods.length-1;
+  $("prev").onclick=()=>selectDay(data.periods[pos-1].start);
+  $("next").onclick=()=>selectDay(data.periods[pos+1].start);
+  $("current").textContent=span(p.start,p.end)+"　"+(p.stopped?"全场停工，不安排施工画面":p.ids.length?"同期计划工作 "+p.ids.length+" 项":"无计划作业");
+  $("active").replaceChildren();
+  for(const [k,v] of nodes){v.row.classList.toggle("on",p.ids.includes(k));if(p.ids.includes(k))tag("span",$("active"),"",data.tasks[k].name)}
+}
+cursor.oninput=()=>selectDay(+cursor.value);
+$("clear").onclick=()=>{selected.clear();for(const el of nodes.values())el.ck.checked=false;compare()};
+const peak=data.periods.reduce((a,b)=>b.ids.length>a.ids.length?b:a);
+compare();selectDay(peak.start);
+</script></html>

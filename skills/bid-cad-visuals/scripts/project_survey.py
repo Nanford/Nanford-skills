@@ -39,12 +39,15 @@ def sources(root, destination):
                          and (here/d).resolve() != destination and (here/d).resolve().is_relative_to(root))
         for name in sorted(files):
             p = here/name
-            if p.suffix.lower() in EXT and not skip(name) and not p.is_symlink():
+            if ((p.suffix.lower() in EXT or name.casefold() == "schedule-plan.json")
+                    and not skip(name) and not p.is_symlink()):
                 yield p
 
 
 def role(path):
     name, ext = path.stem, path.suffix.lower()
+    if path.name.casefold() == "schedule-plan.json":
+        return "施组进度候选"
     if ext in (".zip", ".rar", ".7z"):
         return "压缩包未展开"
     if ext in (".xls", ".xlsx"):
@@ -204,6 +207,12 @@ def report(projects):
         title = ROUTES[key].title if key else "类型待核"
         counts = "、".join(f"{k.upper()} {v} 份" for k, v in sorted(item["counts"].items()))
         lines += [f"## {item['project']}", "", f"**{title}**　{counts or '暂无图纸候选'}", ""]
+        calendars = [r["path"] for r in item["files"] if r["role"] == "施组进度候选"]
+        if calendars:
+            lines += ["### 场布取景日", "",
+                      "对照正文、横道图和网络图选定同版进度计划，再用 plan_site.py --schedule 核对。"
+                      "不同标段、试稿或备份不合并。", ""]
+            lines += [f"- {p}" for p in calendars] + [""]
         if key:
             lines += [ROUTES[key].check, ""]
         lines.extend(f"- {issue}" for issue in item["issues"])

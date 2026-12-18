@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>施工现场布置 · 同机位对比</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f3f5f3;color:#153342;font:15px/1.65 "Microsoft YaHei","PingFang SC",sans-serif}
+main{width:min(1370px,95vw);margin:16px auto}header{display:flex;justify-content:space-between;align-items:center;gap:20px;padding:6px 0 16px}h1{margin:5px 0;font-size:clamp(23px,2vw,32px);line-height:1.35;letter-spacing:.02em}header small{color:#17685b;font-weight:bold;letter-spacing:.08em}button,select{font:inherit;cursor:pointer;border:1px solid #c6d6d3;border-radius:6px;background:white;color:#24444e;padding:8px 12px}button:hover,select:hover{border-color:#197767}button[aria-pressed=true]{background:#145e57;color:white;border-color:#145e57}
+#tabs{display:flex;gap:6px;flex-wrap:wrap}.body{display:grid;grid-template-columns:minmax(0,1fr) 320px;gap:20px;align-items:start}
+.visual{position:relative;aspect-ratio:var(--ratio);border-radius:5px;overflow:hidden;background:#d7dddb;--cut:50%;user-select:none;line-height:0;isolation:isolate}
+.visual img{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+#front{clip-path:inset(0 calc(100% - var(--cut)) 0 0)}
+#handle{position:absolute;inset:0 auto 0 var(--cut);width:3px;transform:translateX(-50%);background:white;box-shadow:0 0 4px #0005;pointer-events:none}
+#handle b{position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);color:#105749;background:white;border-radius:100%;width:44px;line-height:42px;text-align:center;font-size:24px;box-shadow:0 3px 14px #0003}
+#range{position:absolute;inset:0;width:100%;height:100%;margin:0;opacity:0;touch-action:pan-y;cursor:ew-resize}
+.visual:focus-within{outline:2px solid #087460;outline-offset:3px}.label{position:absolute;top:13px;line-height:1.6;background:#102e37e6;color:white;border-radius:4px;padding:6px 12px;pointer-events:none;font-size:14px}#l{left:14px}#r{right:14px}
+#pins{position:absolute;inset:0;pointer-events:none}#pins span{position:absolute;display:grid;place-items:center;transform:translate(-50%,-50%);color:white;background:#07384eea;border:2px white solid;border-radius:100%;font-size:14px;width:29px;height:29px;box-shadow:0 1px 5px #0007;font-weight:700}
+aside{background:white;border:1px solid #d6dfdd;padding:20px 19px;border-radius:6px}h2{font-size:18px;margin:0 0 12px}h3{font-size:16px;display:flex;justify-content:space-between;gap:6px;margin:10px 0 3px}small{font-size:13px;color:#607379}p{margin:0;color:#49616c}.line{height:1px;background:#dce5e3;margin:16px 0}aside label{display:block;color:#3f6066;margin-top:12px;font-size:13px}select{width:100%;margin-top:5px}#compare h3{color:#126458}#compare button{margin:14px 0 0;width:100%;background:#edf5f1}#individual p{font-size:14px}#rows b{color:#126458}#rows div{padding:10px 0;border-bottom:1px solid #e5eeee}#rows div:last-child{border:0}
+#steps{display:grid;grid-template-columns:repeat(auto-fit,minmax(154px,1fr));gap:8px;margin:13px 0 0}#steps button{padding:9px;display:grid;text-align:left;gap:1px;font-size:14px}#steps b{font-weight:bold;color:#116459;font-size:16px}#steps button[aria-pressed=true] b{color:white}
+footer{font-size:13px;color:#556b71;border-top:1px solid #cddbd5;margin-top:20px;padding-top:14px}details{margin:9px 0}summary{color:#106052;cursor:pointer}details p{margin-top:6px}a{color:#116456}
+[hidden]{display:none!important}
+@media(max-width:1000px){.body{grid-template-columns:1fr}aside{padding:14px}header{flex-wrap:wrap;gap:10px}#fields{display:grid;grid-template-columns:1fr 1fr;gap:12px}#steps button{font-size:13px}}
+@media(max-width:570px){main{margin:8px auto}body{font-size:14px}.label{font-size:11px;padding:4px 6px;top:6px}#l{left:6px}#r{right:6px}#steps{gap:6px;grid-template-columns:1fr 1fr}#steps button{display:flex;align-items:center;justify-content:space-between;padding:8px}#steps b{font-size:13px}#handle b{width:30px;line-height:30px;font-size:19px}select{font-size:13px;padding:7px 4px}#pins span{width:22px;height:22px;font-size:12px}}
+#steps button{overflow-wrap:anywhere}
+#fields label{min-width:0}
+#l,#r{max-width:42%;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
+#desc,#rows,#individual{overflow-wrap:anywhere}
+.gray{filter:grayscale(1)}
+</style></head>
+<body><main><header><div><small>施工组织设计　/　阶段总览</small><h1>同机位场布对比</h1></div><nav id="tabs"><button id="split" aria-pressed="true">同机位对比</button><button id="single" aria-pressed="false">单图看标注</button></nav></header>
+<div class="body"><div><div class="visual" id="visual"><img id="back" alt=""><img id="front" alt=""><div id="handle"><b>↔</b></div><span id="l" class="label"></span><span id="r" class="label"></span><input type="range" min="0" max="100" value="50" id="range" step="0.1" aria-label="移动左右分界线"><div id="pins" hidden></div></div>
+<div id="steps"></div></div>
+<aside><div id="compare"><h2>拖动分界线查看变化</h2><p>选择两个阶段，拖动分界线核对相同位置。对照场界、道路和保留物，查看作业区与临时设施的变化。</p>
+<div id="fields"><label>左侧画面<select id="left"></select></label><label>右侧画面<select id="right"></select></label></div>
+<button id="reverse">交换左右画面</button><div class="line"></div><div id="desc"></div></div>
+<div id="individual" hidden><h2 id="stitle"></h2><p id="intro"></p><div id="rows"></div><div class="line"></div><p>点选图下方的施工阶段，可查看该期场布。编号指示部位。</p></div></aside></div>
+<footer id="notice">按计划取景，仅供施工组织方案对照。图示不能代替施工总平面图、专业设计或现场测量。</footer></main>
+<script>
+'use strict';
+const config=/*DATA*/;
+const data=config.stages;
+const $=id=>document.getElementById(id);
+let left=0, right=1, idx=0, dual=true;
+function add(parent, tag, value){
+ const node=document.createElement(tag);
+ node.textContent=value;
+ parent.append(node);
+ return node;
+}
+function title(n){return '第'+data[n].day+'天 · '+data[n].label}
+if(config.demo)$('notice').textContent='合成算例，仅供演示。';
+if(config.gray)document.querySelector('main').classList.add('gray');
+$('visual').style.setProperty('--ratio',config.ratio);
+data.forEach((item,i)=>{
+ for(const id of ['left','right'])$(id).add(new Option(title(i),String(i)));
+ const button=add($('steps'),'button','');
+ add(button,'b','第'+item.day+'天');
+ add(button,'span',item.label);
+ button.onclick=()=>{idx=i;dual=false;refresh()};
+});
+function imageAt(el,n){
+ if(el.dataset.index===String(n))return;
+ el.src=data[n].src;
+ el.dataset.index=String(n);
+ el.alt=title(n);
+}
+function scrub(){
+ $('visual').style.setProperty('--cut',$('range').value+'%');
+ $('l').hidden=!dual||+$('range').value<30;
+ $('r').hidden=!dual||+$('range').value>70;
+}
+function refresh(){
+ $('compare').hidden=!dual;
+ $('individual').hidden=dual;
+ $('split').setAttribute('aria-pressed',dual);
+ $('single').setAttribute('aria-pressed',!dual);
+ $('pins').hidden=dual;
+ for(const id of ['front','handle','range'])$(id).hidden=!dual;
+ [...$('steps').children].forEach((el,i)=>el.setAttribute('aria-pressed',!dual&&idx===i));
+ imageAt($('back'),dual?right:idx);
+ if(dual){
+  $('left').value=left;
+  $('right').value=right;
+  imageAt($('front'),left);
+  $('l').textContent=title(left);
+  $('r').textContent=title(right);
+  $('desc').replaceChildren();
+  for(const n of [left,right]){
+   add($('desc'),'h3',title(n));
+   add($('desc'),'p',data[n].note);
+  }
+ }else{
+  $('stitle').textContent=title(idx);
+  $('intro').textContent=data[idx].note;
+  $('rows').replaceChildren();
+  $('pins').replaceChildren();
+  for(const item of data[idx].marks){
+   const row=add($('rows'),'div','');
+   add(row,'b',item.no+'　'+item.label);
+   add(row,'p',item.note);
+   const pin=add($('pins'),'span',item.no);
+   pin.style.left=item.x*100+'%';
+   pin.style.top=item.y*100+'%';
+  }
+ }
+ scrub();
+}
+$('left').onchange=()=>{let n=+$('left').value;if(n==right)right=left;left=n;refresh()};
+$('right').onchange=()=>{let n=+$('right').value;if(n==left)left=right;right=n;refresh()};
+$('reverse').onclick=()=>{[left,right]=[right,left];refresh()};
+$('single').onclick=()=>{if(dual)idx=left;dual=false;refresh()};
+$('split').onclick=()=>{if(!dual){left=idx;if(left===right)right=(left+1)%data.length}dual=true;$('range').value=50;refresh()};
+$('range').oninput=scrub;
+function setByX(e){const box=$('range').getBoundingClientRect();$('range').value=Math.round(Math.min(1,Math.max(0,(e.clientX-box.left)/box.width))*100);scrub()}
+$('range').onpointerdown=e=>{$('range').setPointerCapture(e.pointerId);setByX(e)};
+$('range').onpointermove=e=>{if($('range').hasPointerCapture(e.pointerId))setByX(e)};
+refresh()
+</script></body></html>

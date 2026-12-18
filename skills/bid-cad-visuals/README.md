@@ -10,6 +10,38 @@ Agent 从 `image-prompts.md` 逐幅读取缩进的画面提示词，附上已核
 
 以下命令用于本地准备素材和核图。单独执行 Python 命令只会生成输入文件，生图调用由运行技能的 Agent 发起。在技能目录用 PowerShell 和 Python 3.10+ 运行，复跑时将 `--out` 换成新目录。
 
+## v0.11 · 同机位场布对比
+
+按下节关联同一份进度计划。两期及以上的全部总览机位通过原图与落点核验后，备图目录自动生成 `site-compare.local.html`。打开即可切换阶段、左右拖动看变化，或查看单图标注。阶段数量、日期、标题和点位取自本标段的核准记录。缺期、裁幅比例不一致时先查看 `review.local.md`。
+
+网页内嵌原始图片，可能含文件元数据。交付前另核脱敏、配色和图幅要求。拖动时应核对不动的地标，机位与构造的真实性仍须读图确认。
+
+## v0.10 · 按进度选场布图，按真实图纸复核
+
+给出进度文件即可查看逐日工作与停工窗口。要进一步判断哪些工序能画在同一张图上，按[阶段核查](references/site-standards.md#按进度选择场布表达)关联作业面与资源。
+
+```powershell
+python -B .\scripts\plan_site.py --schedule .\examples\schedule-plan.json --out .\outputs\时段核查
+python -B .\scripts\plan_site.py --schedule .\examples\schedule-plan.json --spec .\examples\site-sequence.json --audit --out .\outputs\阶段核查
+python -B .\scripts\prepare_images.py prepare .\examples\demo-outline.dxf --layer BUILDING --height-m 6.4 --height-source "合成算例" --check-span-m 14.8 9.6 --out .\outputs\轮廓校尺
+```
+
+打开 `timeline.local.html` 查看时段，结合 `review.local.md` 确认缺项。以上命令均不联网。投标资料留在本机。已核图像齐备时复用原图和落点组版。历史不带进度配置的场布流程继续可用。
+
+外部图纸、公开样本和建筑材质按[素材来源与批量复测](references/visual-testing.md)分开管理。支持按文件指纹复测 DWG、DXF、PDF、材质和进度计划。示例和发布包均不携带第三方项目图纸。
+
+## v0.9 · 按标段和方向制作场布图
+
+向 Agent 指定项目和用途即可，例如“根据有效招标文件和总平面，核对两个门区当期能否通行。从入口沿路看卸料区，再从作业面反向看材料来向。只生成有依据的方向。”由 Agent 提取每幅图的来源和可见关系，用户无需填写配置。
+
+使用[完整算例](examples/site-standards.json)和[分方向说明](references/site-standards.md#分方向选图与核验)。每阶段按需增加全场、进场、作业、边界、消防、管线机位。同一用途可有多幅，按机位编号独立核图。无北向可改用图面轴，缺精确坐标可按有依据的实物相对方向取景。
+
+```powershell
+python -B .\scripts\plan_site.py --spec .\examples\site-standards.json --audit --out .\outputs\机位核对01
+```
+
+读取 `review.local.md` 的机位段落，按本阶段实际来源复查。正式项目用新目录和本标段配置，先以 `--guide` 附已核定位图，再按下文核图、标注、入库。新机位名如 `site-01-access-west`。图中点位顺序与已知左右关系反向时，页面暂停导出，脚本拒绝入库。旧版全场补齐方向后另建参考库，既有局部图仍可原样复用。
+
 ## v0.8 · 施工场布图制作与核查
 
 按[场布标准与操作说明](references/site-standards.md)核对总体与单位工程平面、临水临电、交通消防及阶段变化。下列命令仅读取[合成算例](examples/site-standards.json)，在新目录生成本地核对单和可打印的运输路线坐标核对图，不调用生图工具或修改参考库。

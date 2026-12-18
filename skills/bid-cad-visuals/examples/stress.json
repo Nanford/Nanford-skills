@@ -1,0 +1,17 @@
+[
+  {
+    "path": "demo-outline.dxf",
+    "expect": {"unit": "mm", "raw": 1, "review": 1},
+    "span_check": {"layer": "BUILDING", "xy_m": [14.8, 9.6], "tolerance_m": 0.001}
+  },
+  {
+    "path": "schedule-plan.json",
+    "type": "schedule",
+    "expect": {"days": 60}
+  },
+  {
+    "path": "architecture.json",
+    "type": "facade",
+    "expect": {"faces": 2, "openings": 3, "projections": 6, "rejected": 6}
+  }
+]

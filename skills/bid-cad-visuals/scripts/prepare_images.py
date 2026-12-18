@@ -6,7 +6,7 @@ from pathlib import Path
 import sys
 
 from architecture import architecture_review, wording
-from bid_visuals import ROOT, build_model
+from bid_visuals import ROOT, add_span_arguments, build_model
 from cpu_png import Plate
 from dxf_outline import inspect, UNIT_M
 from image_tasks import ImageTask, announce, prompt_sheet, review_status
@@ -136,6 +136,7 @@ def main(argv=None):
     build.add_argument("--layer")
     build.add_argument("--handle")
     build.add_argument("--unit", choices=tuple(UNIT_M))
+    add_span_arguments(build)
     build.add_argument("--height-m", type=float, required=True)
     build.add_argument("--height-source", required=True)
     build.add_argument("--out", type=Path, required=True)
@@ -161,7 +162,8 @@ def main(argv=None):
                  "BUILDING", None, None, 6.4, "合成样例高度6.4m", True)
         else:
             model = build_model(inspect(args.drawing), args.layer, args.handle,
-                 args.unit, args.height_m, args.height_source, False)
+                 args.unit, args.height_m, args.height_source, False,
+                 check_span_m=args.check_span_m, span_tolerance_m=args.span_tolerance_m)
         prepare(model, args.out, getattr(args, "monochrome", False), getattr(args, "aspect", "3:2"))
     except (ValueError, OSError) as exc:
         cli.exit(2, f"未完成素材准备：{exc}\n")

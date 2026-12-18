@@ -127,7 +127,7 @@ class SiteStandards(unittest.TestCase):
         self.spec["local_only"] = True
         with self.assertRaises(ValueError):
             plan(self.spec)
-        del self.spec["scope"], self.stage["checks"]
+        del self.spec["scope"], self.stage["checks"], self.spec["frame"], self.stage["cameras"]
         tasks, review = plan(self.spec)
         self.assertEqual([t.filename for t in tasks], ["site-01-overview.png", "site-01-work.png"])
         self.assertIn("未核全场", review)
@@ -175,5 +175,5 @@ class SiteStandards(unittest.TestCase):
                 return (out/"review.local.md").read_text(encoding="utf-8")
             self.assertIn("本次仅核对资料", run("audit", "--audit"))
             self.assertEqual((library/"site-01-overview.jpg").read_bytes(), b"untouched")
-            del self.spec["scope"], self.stage["checks"], self.spec["landmarks"], self.stage["landmarks"]
+            del self.spec["scope"], self.stage["checks"], self.spec["landmarks"], self.stage["landmarks"], self.spec["frame"], self.stage["cameras"]
             self.assertIn("缺图纸范围", run("draft", "--library", str(root/"fresh")))
